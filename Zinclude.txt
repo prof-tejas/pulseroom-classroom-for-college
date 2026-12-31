@@ -1,1 +1,9 @@
 google-site-verification=PbJUzdH-ictvIm1A_K-RWSSCJrlrcOHFkvlMr4DnONg
+
+HTML tag
+Add a meta tag to your site's home page
+1. Copy the meta tag below, and paste it into your site's home page. It should go in the <head> section, before the first <body> section.
+<meta name="google-site-verification" content="sSHhnSUSTUgGje_3za4oOlDEzf9tIDLylqjz_zOaDZs" />
+2. Click Verify below.
+To stay verified, don't remove the meta tag, even after verification succeeds.
+Full details
