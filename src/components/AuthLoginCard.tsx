@@ -1,8 +1,10 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { LegalFooter } from '@/components/LegalFooter';
 import {
   BookOpen,
   Radio,
@@ -45,9 +47,9 @@ export function AuthLoginCard({ authError }: { authError?: boolean }) {
   return (
     <div className="min-h-screen flex flex-col bg-[var(--canvas)] text-[var(--text-primary)]">
       {/* Top Navbar */}
-      <header className="sticky top-0 z-30 h-14 bg-[var(--topbar)] text-[var(--topbar-text)] border-b border-white/10 px-4 sm:px-6 flex items-center justify-between">
+      <header className="sticky top-0 z-30 h-14 bg-[var(--topbar)] text-[var(--topbar-text)] border-b border-white/10 dark:border-[#2A2A2A] px-4 sm:px-6 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#F59E0B] text-[#0F172A] font-extrabold text-sm">
+          <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#F59E0B] text-[#0F172A] dark:bg-[#FACC15] dark:text-black font-extrabold text-sm">
             P
           </span>
           <span className="font-semibold tracking-tight text-base">
@@ -143,9 +145,27 @@ export function AuthLoginCard({ authError }: { authError?: boolean }) {
                 </svg>
                 {loading ? 'Redirecting to Google...' : 'Continue with Google'}
               </button>
+
+              <p className="mt-3 text-center text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                By signing in, you agree to our{' '}
+                <Link
+                  href="/terms"
+                  className="font-medium text-[var(--text-primary)] underline underline-offset-4 hover:opacity-80"
+                >
+                  Terms of Service
+                </Link>{' '}
+                and{' '}
+                <Link
+                  href="/privacy"
+                  className="font-medium text-[var(--text-primary)] underline underline-offset-4 hover:opacity-80"
+                >
+                  Privacy Policy
+                </Link>
+                .
+              </p>
             </div>
 
-            <ul className="mt-8 space-y-2 border-t border-[var(--border-subtle)] pt-4 text-xs text-[var(--text-secondary)]">
+            <ul className="mt-6 space-y-2 border-t border-[var(--border-subtle)] pt-4 text-xs text-[var(--text-secondary)]">
               <li className="flex items-center gap-2">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 First-time students enter Name & Roll No. once
@@ -158,6 +178,8 @@ export function AuthLoginCard({ authError }: { authError?: boolean }) {
           </div>
         </div>
       </main>
+
+      <LegalFooter maxWidthClass="max-w-4xl" />
     </div>
   );
 }

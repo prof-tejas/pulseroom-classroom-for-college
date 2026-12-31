@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { LegalFooter } from '@/components/LegalFooter';
 import type { Profile } from '@/types/database';
 import {
   ArrowRight,
@@ -273,6 +274,8 @@ export function DashboardClient({
           )}
         </section>
       </main>
+
+      <LegalFooter maxWidthClass="max-w-5xl" />
     </div>
   );
 }
