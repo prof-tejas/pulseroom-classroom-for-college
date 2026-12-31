@@ -1,0 +1,1 @@
+make changes When dark mode toggle is on put black white and yellow theme. put Prev button to left side of the Reveal button and Next to the right side.
