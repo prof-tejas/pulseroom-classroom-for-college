@@ -7,20 +7,30 @@ import type { RealtimePostgresChangesPayload } from '@supabase/supabase-js';
 import {
   ArrowLeft,
   BookOpen,
+  ChevronRight,
+  Flame,
   Lock,
   LogOut,
   PanelLeft,
   Radio,
+  Sparkles,
   Trophy,
   User,
   X,
   Zap,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import { isStaffRole } from '@/lib/roles';
+import { computeStudentStreak } from '@/lib/quiz';
 import { normalizeClassroomSettings } from '@/lib/settings';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { CountdownPill } from '@/components/CountdownPill';
 import { BlockPlayer } from '@/components/BlockPlayer';
+import {
+  LiveInkOverlay,
+  type InkStroke,
+  type LaserPoint,
+} from '@/components/LiveInkOverlay';
 import { LibraryView } from '@/components/LibraryView';
 import { MeTabView } from '@/components/MeTabView';
 import { RemovedScreen } from '@/components/RemovedScreen';
@@ -31,6 +41,8 @@ import {
 import type {
   AnswerJson,
   Classroom,
+  Course,
+  GlossaryLibraryContent,
   Lecture,
   LectureBlock,
   LibraryItem,
@@ -45,6 +57,7 @@ type BottomTab = 'live' | 'library' | 'me';
 interface StudentClassroomShellProps {
   profile: Profile;
   initialClassroom: Classroom;
+  initialCourses?: Course[];
   initialLectures: Lecture[];
   initialActiveLecture: Lecture | null;
   initialBlocks: LectureBlock[];
@@ -52,12 +65,14 @@ interface StudentClassroomShellProps {
   initialResponses: StudentResponse[];
   initialNotes: StudentNote[];
   initialChecklistProgress: StudentChecklistProgress[];
+  initialStreakCount?: number;
   initiallyBlocked: boolean;
 }
 
 export function StudentClassroomShell({
   profile,
   initialClassroom,
+  initialCourses = [],
   initialLectures,
   initialActiveLecture,
   initialBlocks,
@@ -65,10 +80,12 @@ export function StudentClassroomShell({
   initialResponses,
   initialNotes,
   initialChecklistProgress,
+  initialStreakCount = 0,
   initiallyBlocked,
 }: StudentClassroomShellProps) {
   const router = useRouter();
   const [classroom, setClassroom] = useState<Classroom>(initialClassroom);
+  const [courses, setCourses] = useState<Course[]>(initialCourses);
   const [lectures, setLectures] = useState<Lecture[]>(initialLectures);
   const [blocks, setBlocks] = useState<LectureBlock[]>(initialBlocks);
   const [libraryItems, setLibraryItems] =
@@ -92,25 +109,60 @@ export function StudentClassroomShell({
   const [leaderboardScope, setLeaderboardScope] =
     useState<LeaderboardScope>('overall');
   const [leaderboardRefreshKey, setLeaderboardRefreshKey] = useState(0);
+  const [primerIdx, setPrimerIdx] = useState(0);
+
+  // Ephemeral instructor ink / laser / scratch whiteboard mirror
+  const [inkStrokes, setInkStrokes] = useState<InkStroke[]>([]);
+  const [laserPoint, setLaserPoint] = useState<LaserPoint>({
+    x: 500,
+    y: 300,
+    active: false,
+  });
+  const [whiteboardOpen, setWhiteboardOpen] = useState(false);
 
   const classroomSettings = useMemo(
     () => normalizeClassroomSettings(classroom.settings_json),
     [classroom.settings_json]
   );
 
-  // `null` means follow live slide pushed by instructor
+  // Support parallel NEP electives: student can switch between concurrently live courses
+  const [selectedLiveLectureId, setSelectedLiveLectureId] = useState<string | null>(
+    () => initialActiveLecture?.id ?? null
+  );
   const [manualBlockId, setManualBlockId] = useState<string | null>(null);
   const [extraUnlockedIds, setExtraUnlockedIds] = useState<string[]>([]);
 
+  const liveLectures = useMemo(
+    () => lectures.filter((l) => l.is_live),
+    [lectures]
+  );
+
   const activeLecture = useMemo(() => {
+    if (
+      selectedLiveLectureId &&
+      liveLectures.some((l) => l.id === selectedLiveLectureId)
+    ) {
+      return liveLectures.find((l) => l.id === selectedLiveLectureId)!;
+    }
     return (
-      lectures.find((l) => l.is_live) ??
+      liveLectures[0] ??
       lectures.find((l) => l.id === classroom.active_lecture_id) ??
       initialActiveLecture ??
       lectures[0] ??
       null
     );
-  }, [lectures, classroom.active_lecture_id, initialActiveLecture]);
+  }, [
+    selectedLiveLectureId,
+    liveLectures,
+    lectures,
+    classroom.active_lecture_id,
+    initialActiveLecture,
+  ]);
+
+  const activeCourse = useMemo(() => {
+    if (!activeLecture?.course_id) return null;
+    return courses.find((c) => c.id === activeLecture.course_id) ?? null;
+  }, [courses, activeLecture]);
 
   const activeLectureBlocks = useMemo(() => {
     if (!activeLecture) return [];
@@ -152,9 +204,33 @@ export function StudentClassroomShell({
     return responses.reduce((sum, r) => sum + (r.points_awarded ?? 0), 0);
   }, [responses]);
 
+  const streakCount = useMemo(() => {
+    if (responses.length === 0) return initialStreakCount;
+    return computeStudentStreak(responses);
+  }, [responses, initialStreakCount]);
+
+  // Pre-class NEP Bridge Primer cards built from glossary items in library
+  const bridgePrimerCards = useMemo(() => {
+    const out: Array<{ term: string; plain: string }> = [];
+    for (const item of libraryItems) {
+      if (item.item_type === 'glossary') {
+        const g = item.content_json as GlossaryLibraryContent;
+        for (const e of g.entries ?? []) {
+          if (e.term && e.definition) {
+            out.push({ term: e.term, plain: e.definition });
+          }
+        }
+      }
+    }
+    return out.slice(0, 8);
+  }, [libraryItems]);
+
   const refreshState = useCallback(async () => {
     try {
-      const res = await fetch(`/api/classrooms/${classroom.id}/state`, {
+      const qs = selectedLiveLectureId
+        ? `?lectureId=${encodeURIComponent(selectedLiveLectureId)}`
+        : '';
+      const res = await fetch(`/api/classrooms/${classroom.id}/state${qs}`, {
         cache: 'no-store',
       });
       if (res.status === 403) {
@@ -165,6 +241,7 @@ export function StudentClassroomShell({
       if (!res.ok) return;
       const data = (await res.json()) as {
         classroom: Classroom;
+        courses?: Course[];
         lectures: Lecture[];
         blocks: LectureBlock[];
         libraryItems: LibraryItem[];
@@ -173,6 +250,7 @@ export function StudentClassroomShell({
         checklistProgress: StudentChecklistProgress[];
       };
       setClassroom(data.classroom);
+      if (data.courses) setCourses(data.courses);
       setLectures(data.lectures);
       setBlocks(data.blocks);
       setLibraryItems(data.libraryItems);
@@ -189,9 +267,8 @@ export function StudentClassroomShell({
     } catch {
       // Ignore transient network errors
     }
-  }, [classroom.id]);
+  }, [classroom.id, selectedLiveLectureId]);
 
-  // Supabase Realtime: presence, broadcast kick/block/sync, and postgres_changes
   useEffect(() => {
     if (kickMode === 'kicked') return;
     const supabase = createClient();
@@ -224,6 +301,51 @@ export function StudentClassroomShell({
       .on('broadcast', { event: 'sync_state' }, () => {
         void refreshState();
       })
+      .on(
+        'broadcast',
+        { event: 'laser_move' },
+        ({ payload }: { payload?: { lectureId?: string; laser?: LaserPoint } }) => {
+          if (payload?.lectureId && activeLecture?.id && payload.lectureId !== activeLecture.id) {
+            return;
+          }
+          if (payload?.laser) setLaserPoint(payload.laser);
+        }
+      )
+      .on(
+        'broadcast',
+        { event: 'ink_stroke' },
+        ({ payload }: { payload?: { lectureId?: string; stroke?: InkStroke } }) => {
+          if (payload?.lectureId && activeLecture?.id && payload.lectureId !== activeLecture.id) {
+            return;
+          }
+          if (payload?.stroke) {
+            setInkStrokes((prev) => [...prev, payload.stroke!]);
+          }
+        }
+      )
+      .on(
+        'broadcast',
+        { event: 'ink_clear' },
+        ({ payload }: { payload?: { lectureId?: string } }) => {
+          if (payload?.lectureId && activeLecture?.id && payload.lectureId !== activeLecture.id) {
+            return;
+          }
+          setInkStrokes([]);
+          setLaserPoint((p) => ({ ...p, active: false }));
+        }
+      )
+      .on(
+        'broadcast',
+        { event: 'board_toggle' },
+        ({ payload }: { payload?: { lectureId?: string; open?: boolean } }) => {
+          if (payload?.lectureId && activeLecture?.id && payload.lectureId !== activeLecture.id) {
+            return;
+          }
+          if (typeof payload?.open === 'boolean') {
+            setWhiteboardOpen(payload.open);
+          }
+        }
+      )
       .subscribe(async (status: string) => {
         if (status === 'SUBSCRIBED' && kickMode !== 'blocked') {
           await roomChannel.track({
@@ -331,6 +453,7 @@ export function StudentClassroomShell({
     };
   }, [
     classroom.id,
+    activeLecture?.id,
     profile.id,
     profile.full_name,
     profile.roll_number,
@@ -360,7 +483,12 @@ export function StudentClassroomShell({
       throw new Error(data.error ?? 'Failed to submit answer');
     }
     setResponses((prev) => {
-      const idx = prev.findIndex((r) => r.block_id === data.response!.block_id);
+      const round = data.response!.round_number ?? 1;
+      const idx = prev.findIndex(
+        (r) =>
+          r.block_id === data.response!.block_id &&
+          (r.round_number ?? 1) === round
+      );
       if (idx >= 0) {
         const copy = [...prev];
         copy[idx] = data.response!;
@@ -420,8 +548,16 @@ export function StudentClassroomShell({
     );
   }
 
+  const activeRound = activeLecture?.active_round ?? 1;
   const existingResponseForViewing = viewingBlock
-    ? responses.find((r) => r.block_id === viewingBlock.id)
+    ? responses.find(
+        (r) =>
+          r.block_id === viewingBlock.id &&
+          (r.round_number ?? 1) === activeRound
+      ) ??
+      (activeRound === 1
+        ? responses.find((r) => r.block_id === viewingBlock.id)
+        : undefined)
     : undefined;
 
   return (
@@ -456,6 +592,7 @@ export function StudentClassroomShell({
           <div className="min-w-0">
             <h1 className="text-sm sm:text-base font-bold tracking-tight truncate">
               {classroom.title}
+              {activeCourse ? ` · ${activeCourse.title}` : ''}
             </h1>
           </div>
         </div>
@@ -469,8 +606,18 @@ export function StudentClassroomShell({
           />
         </div>
 
-        {/* Right: Points Pill / Leaderboard, Theme Toggle, Name, Logout */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Right: Hot Streak + Points Pill / Leaderboard + Theme Toggle + Logout */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {classroomSettings.enableStreaks && streakCount >= 2 && (
+            <span
+              className="hidden sm:inline-flex items-center gap-1 rounded-full bg-orange-500/20 border border-orange-400/50 px-2.5 py-1 text-xs font-extrabold text-orange-200"
+              title="Consecutive correct answers streak"
+            >
+              <Flame className="h-3.5 w-3.5 text-orange-400" />
+              {streakCount}x
+            </span>
+          )}
+
           {classroomSettings.showLeaderboardToStudents ? (
             <button
               type="button"
@@ -479,16 +626,13 @@ export function StudentClassroomShell({
                 setLeaderboardOpen(true);
               }}
               className="inline-flex items-center gap-1 rounded-full bg-[#F59E0B] dark:bg-[#FACC15] px-2.5 sm:px-3 py-1 text-xs font-extrabold text-[#0F172A] shadow-xs hover:opacity-90 cursor-pointer"
-              title="View classroom leaderboard"
+              title="View Cohort, Course & Lecture Leaderboards"
             >
               <Trophy className="h-3.5 w-3.5" />
               {totalPoints} pts
             </button>
           ) : (
-            <span
-              className="inline-flex items-center gap-1 rounded-full bg-[#F59E0B] dark:bg-[#FACC15] px-2.5 sm:px-3 py-1 text-xs font-extrabold text-[#0F172A] shadow-xs"
-              title="Your cumulative classroom points"
-            >
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#F59E0B] dark:bg-[#FACC15] px-2.5 sm:px-3 py-1 text-xs font-extrabold text-[#0F172A] shadow-xs">
               <Trophy className="h-3.5 w-3.5" />
               {totalPoints} pts
             </span>
@@ -514,7 +658,6 @@ export function StudentClassroomShell({
 
       {/* BODY LAYOUT */}
       <div className="pt-14 pb-20 flex-1 flex relative">
-        {/* Mobile backdrop */}
         {mobileOutlineOpen && (
           <div
             className="fixed inset-0 top-14 bottom-16 z-20 bg-black/40 lg:hidden"
@@ -531,7 +674,7 @@ export function StudentClassroomShell({
           <div className="p-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
             <div className="min-w-0">
               <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                Lecture Outline
+                {activeCourse ? activeCourse.title : 'Lecture Outline'}
               </p>
               <p className="text-sm font-bold truncate">
                 {activeLecture?.title ?? 'No Active Lecture'}
@@ -575,7 +718,7 @@ export function StudentClassroomShell({
                 const isUnlocked =
                   unlockedBlockIds.has(b.id) ||
                   b.id === liveBlockId ||
-                  profile.role === 'admin';
+                  isStaffRole(profile.role);
 
                 return (
                   <button
@@ -626,19 +769,87 @@ export function StudentClassroomShell({
               {classroomSettings.announcementBanner}
             </div>
           )}
+
+          {/* Parallel Live Course Switcher (when 2+ faculty courses are live in the cohort) */}
+          {liveLectures.length > 1 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] p-2.5">
+              <span className="text-xs font-bold text-[var(--text-secondary)] px-1">
+                Live Courses Now:
+              </span>
+              {liveLectures.map((lec) => {
+                const cTitle =
+                  courses.find((c) => c.id === lec.course_id)?.title ??
+                  lec.title;
+                const active = lec.id === activeLecture?.id;
+                return (
+                  <button
+                    key={lec.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedLiveLectureId(lec.id);
+                      setManualBlockId(null);
+                      setInkStrokes([]);
+                      setWhiteboardOpen(false);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold cursor-pointer ${
+                      active
+                        ? 'bg-[var(--primary-btn)] text-[var(--primary-btn-text)]'
+                        : 'border border-[var(--border-subtle)] bg-[var(--surface-muted)]'
+                    }`}
+                  >
+                    <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                    {cTitle}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {activeTab === 'live' && (
             <div className="space-y-4">
               {!activeLecture || !activeLecture.is_live ? (
-                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-8 sm:p-10 text-center space-y-3 shadow-xs">
-                  <div className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F59E0B]/15 text-[#F59E0B] dark:text-[#FACC15]">
-                    <Radio className="h-6 w-6" />
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-8 sm:p-10 text-center space-y-3 shadow-xs">
+                    <div className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F59E0B]/15 text-[#F59E0B] dark:text-[#FACC15]">
+                      <Radio className="h-6 w-6" />
+                    </div>
+                    <h2 className="text-xl font-bold tracking-tight">
+                      Waiting for Live Session
+                    </h2>
+                    <p className="text-sm text-[var(--text-secondary)] max-w-md mx-auto">
+                      Your instructor hasn&apos;t started the live presentation yet. Browse the <strong>Library</strong>, write in <strong>Me</strong> notes, or warm up below.
+                    </p>
                   </div>
-                  <h2 className="text-xl font-bold tracking-tight">
-                    Waiting for Live Session
-                  </h2>
-                  <p className="text-sm text-[var(--text-secondary)] max-w-md mx-auto">
-                    Your instructor hasn&apos;t started the live presentation yet. You can browse the <strong>Library</strong> or write in <strong>Me</strong> notes while you wait — live slides will appear here automatically.
-                  </p>
+
+                  {/* Pre-Class 30s NEP Bridge Primer Cards */}
+                  {bridgePrimerCards.length > 0 && (
+                    <div className="rounded-2xl border border-[#F59E0B]/50 bg-[#F59E0B]/10 p-5 space-y-3">
+                      <div className="flex items-center justify-between text-xs font-bold">
+                        <span className="inline-flex items-center gap-1.5 text-amber-800 dark:text-[#FACC15]">
+                          <Sparkles className="h-4 w-4" />
+                          Pre-Class NEP Bridge Primer ({(primerIdx % bridgePrimerCards.length) + 1} / {bridgePrimerCards.length})
+                        </span>
+                        {bridgePrimerCards.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPrimerIdx((i) => (i + 1) % bridgePrimerCards.length)
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface)] border border-[var(--border-subtle)] px-2.5 py-1 text-xs font-bold cursor-pointer"
+                          >
+                            Next Term
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <h3 className="text-base font-bold">
+                        {bridgePrimerCards[primerIdx % bridgePrimerCards.length].term}
+                      </h3>
+                      <p className="text-sm text-[var(--text-secondary)]">
+                        {bridgePrimerCards[primerIdx % bridgePrimerCards.length].plain}
+                      </p>
+                    </div>
+                  )}
                 </div>
               ) : !viewingBlock ? (
                 <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-10 text-center text-sm text-[var(--text-secondary)]">
@@ -662,7 +873,7 @@ export function StudentClassroomShell({
                     </div>
                   )}
 
-                  <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-5 sm:p-8 shadow-sm space-y-5">
+                  <div className="relative rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-5 sm:p-8 shadow-sm space-y-5">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-4">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2">
@@ -691,7 +902,7 @@ export function StudentClassroomShell({
                     </div>
 
                     <BlockPlayer
-                      key={`${viewingBlock.id}-${existingResponseForViewing?.id ?? 'new'}`}
+                      key={`${viewingBlock.id}-${activeRound}-${existingResponseForViewing?.id ?? 'new'}`}
                       block={viewingBlock}
                       revealStep={activeLecture.reveal_step}
                       revealAnswer={
@@ -699,7 +910,9 @@ export function StudentClassroomShell({
                           ? activeLecture.reveal_answer
                           : Boolean(existingResponseForViewing)
                       }
+                      activeRound={viewingBlock.id === liveBlockId ? activeRound : 1}
                       showAllContentSteps={viewingBlock.id !== liveBlockId}
+                      showNepControls={true}
                       isTimerExpired={
                         viewingBlock.id === liveBlockId ? isTimerExpired : false
                       }
@@ -707,6 +920,16 @@ export function StudentClassroomShell({
                       existingResponse={existingResponseForViewing}
                       onSubmitAnswer={handleSubmitAnswer}
                     />
+
+                    {/* Synced Instructor Laser, Pen & Scratch Whiteboard */}
+                    {isFollowingLive && (
+                      <LiveInkOverlay
+                        strokes={inkStrokes}
+                        laser={laserPoint}
+                        whiteboardOpen={whiteboardOpen}
+                        isInstructor={false}
+                      />
+                    )}
                   </div>
                 </>
               )}
@@ -716,6 +939,7 @@ export function StudentClassroomShell({
           {activeTab === 'library' && (
             <LibraryView
               items={libraryItems}
+              courses={courses}
               checklistProgress={checklistProgress}
               configuredTabs={classroomSettings.libraryTabs}
               onToggleChecklistItem={handleToggleChecklistItem}
@@ -738,6 +962,19 @@ export function StudentClassroomShell({
                     <Trophy className="h-3.5 w-3.5 text-[#F59E0B] dark:text-[#FACC15]" />
                     Lecture Leaderboard
                   </button>
+                  {activeCourse && classroomSettings.showCourseAndOverallLeaderboard && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLeaderboardScope('course');
+                        setLeaderboardOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] px-3.5 py-2 text-xs font-bold hover:border-[#F59E0B] cursor-pointer"
+                    >
+                      <Trophy className="h-3.5 w-3.5 text-emerald-600" />
+                      Course Leaderboard
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -747,7 +984,7 @@ export function StudentClassroomShell({
                     className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--primary-btn)] px-3.5 py-2 text-xs font-bold text-[var(--primary-btn-text)] cursor-pointer"
                   >
                     <Trophy className="h-3.5 w-3.5" />
-                    Overall Leaderboard
+                    Overall Cohort
                   </button>
                 </div>
               )}
@@ -824,6 +1061,9 @@ export function StudentClassroomShell({
           onScopeChange={setLeaderboardScope}
           lectureId={activeLecture?.id ?? null}
           lectureTitle={activeLecture?.title ?? null}
+          courseId={activeCourse?.id ?? null}
+          courseTitle={activeCourse?.title ?? null}
+          courses={courses}
           isAdmin={false}
           refreshKey={leaderboardRefreshKey}
         />

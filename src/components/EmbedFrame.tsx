@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useRef } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { EmbedBlockData } from '@/types/database';
 
@@ -16,13 +17,32 @@ function isSafeHttpUrl(url: string | undefined): boolean {
 export function EmbedFrame({
   data,
   title,
+  stepCommand,
   containerClassName = 'bg-[#0F172A] dark:bg-black',
 }: {
   data: EmbedBlockData;
   title: string;
+  stepCommand?: { id: number; command: string; label?: string } | null;
   containerClassName?: string;
 }) {
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const height = data.height && data.height >= 220 ? data.height : 420;
+
+  useEffect(() => {
+    if (!stepCommand || !iframeRef.current?.contentWindow) return;
+    try {
+      iframeRef.current.contentWindow.postMessage(
+        {
+          type: 'pulseroom-step',
+          command: stepCommand.command,
+          label: stepCommand.label ?? '',
+        },
+        '*'
+      );
+    } catch {
+      // Sandboxed embeds that ignore messages handle safely
+    }
+  }, [stepCommand]);
 
   if (data.mode === 'url') {
     if (!isSafeHttpUrl(data.url)) {
@@ -37,6 +57,7 @@ export function EmbedFrame({
       <div className="space-y-2">
         <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-white dark:bg-black">
           <iframe
+            ref={iframeRef}
             title={title}
             src={data.url}
             sandbox="allow-scripts"
@@ -65,6 +86,7 @@ export function EmbedFrame({
       className={`overflow-hidden rounded-xl border border-[var(--border-subtle)] ${containerClassName}`}
     >
       <iframe
+        ref={iframeRef}
         title={title}
         srcDoc={data.html ?? '<html><body></body></html>'}
         sandbox="allow-scripts"

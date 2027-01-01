@@ -1,12 +1,15 @@
 import { NextResponse } from 'next/server';
-import { getCurrentUserWithProfile } from '@/lib/auth';
+import { requireStaff } from '@/lib/permissions';
 import { createAdminSupabaseClient, isServiceRoleConfigured } from '@/lib/supabase/admin';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 
 export async function POST(request: Request) {
-  const auth = await getCurrentUserWithProfile();
-  if (!auth || auth.profile?.role !== 'admin') {
-    return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+  const auth = await requireStaff();
+  if (!auth) {
+    return NextResponse.json(
+      { error: 'Faculty or admin access required' },
+      { status: 403 }
+    );
   }
 
   const body = (await request.json()) as {
@@ -23,7 +26,6 @@ export async function POST(request: Request) {
   }
 
   if (body.action === 'kick') {
-    // Immediate session disconnect is broadcast over Realtime by the admin studio
     return NextResponse.json({ ok: true });
   }
 

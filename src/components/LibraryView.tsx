@@ -27,6 +27,7 @@ import type {
 
 interface LibraryViewProps {
   items: LibraryItem[];
+  courses?: Array<{ id: string; title: string }>;
   checklistProgress: StudentChecklistProgress[];
   configuredTabs?: string[];
   onToggleChecklistItem: (libraryItemId: string, nextIndices: number[]) => Promise<void>;
@@ -34,6 +35,7 @@ interface LibraryViewProps {
 
 export function LibraryView({
   items,
+  courses = [],
   checklistProgress,
   configuredTabs,
   onToggleChecklistItem,
@@ -55,12 +57,20 @@ export function LibraryView({
   });
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTag, setSelectedTag] = useState<string>('All');
+  const [selectedCourseId, setSelectedCourseId] = useState<string>('All');
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const scopedItems = useMemo(() => {
+    if (selectedCourseId === 'All') return items;
+    return items.filter(
+      (i) => i.course_id === selectedCourseId || !i.course_id
+    );
+  }, [items, selectedCourseId]);
+
   const tabItems = useMemo(
-    () => items.filter((item) => item.tab_name === activeTab),
-    [items, activeTab]
+    () => scopedItems.filter((item) => item.tab_name === activeTab),
+    [scopedItems, activeTab]
   );
 
   const tags = useMemo(() => {
@@ -163,17 +173,34 @@ export function LibraryView({
         })}
       </div>
 
-      {/* Search + Category Filter Chips */}
+      {/* Search + Course Filter (Option B) + Category Filter Chips */}
       <div className="flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between">
-        <div className="relative flex-1 max-w-md">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={`Search ${activeTab.toLowerCase()}...`}
-            className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] pl-10 pr-4 py-2.5 text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#F59E0B]"
-          />
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[200px] max-w-md">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={`Search ${activeTab.toLowerCase()}...`}
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] pl-10 pr-4 py-2.5 text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#F59E0B]"
+            />
+          </div>
+
+          {courses.length > 1 && (
+            <select
+              value={selectedCourseId}
+              onChange={(e) => setSelectedCourseId(e.target.value)}
+              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] px-3 py-2.5 text-xs font-bold text-[var(--text-primary)]"
+            >
+              <option value="All">All Courses</option>
+              {courses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto">

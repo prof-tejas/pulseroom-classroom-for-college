@@ -4,29 +4,37 @@ import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { createClient } from '@/lib/supabase/client';
-import { AlertCircle, ArrowRight, LogOut, UserCheck } from 'lucide-react';
+import { DEFAULT_NEP_STREAMS } from '@/lib/settings';
+import { AlertCircle, ArrowRight, Compass, LogOut, UserCheck } from 'lucide-react';
 
 interface OnboardingFormProps {
   email: string;
   initialName: string;
   initialRollNumber: string;
+  initialStream?: string;
+  streamOptions?: string[];
 }
 
 export function OnboardingForm({
   email,
   initialName,
   initialRollNumber,
+  initialStream = '',
+  streamOptions = DEFAULT_NEP_STREAMS,
 }: OnboardingFormProps) {
   const router = useRouter();
   const [fullName, setFullName] = useState(initialName);
   const [rollNumber, setRollNumber] = useState(initialRollNumber);
+  const [backgroundStream, setBackgroundStream] = useState(
+    initialStream || streamOptions[0] || 'Engineering / Tech'
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fullName.trim() || !rollNumber.trim()) {
-      setError('Please enter both your Full Name and Roll Number.');
+    if (!fullName.trim()) {
+      setError('Please enter your Full Name.');
       return;
     }
 
@@ -38,7 +46,8 @@ export function OnboardingForm({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           full_name: fullName.trim(),
-          roll_number: rollNumber.trim(),
+          roll_number: rollNumber.trim() || 'NEP-OPEN',
+          background_stream: backgroundStream.trim() || 'General',
         }),
       });
       const data = (await res.json()) as { error?: string };
@@ -87,18 +96,18 @@ export function OnboardingForm({
       <main className="flex-1 flex items-center justify-center px-4 py-10">
         <form
           onSubmit={handleSubmit}
-          className="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-6 sm:p-8 shadow-sm space-y-5"
+          className="w-full max-w-lg rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-6 sm:p-8 shadow-sm space-y-5"
         >
           <div>
             <div className="inline-flex items-center gap-2 rounded-full bg-[#F59E0B]/15 px-3 py-1 text-xs font-semibold text-amber-800 dark:text-[#FACC15]">
               <UserCheck className="h-3.5 w-3.5" />
-              First-Time Setup
+              Open NEP Student Onboarding
             </div>
             <h1 className="mt-3 text-2xl font-bold tracking-tight">
-              Complete your student profile
+              Welcome to Multidisciplinary Classrooms
             </h1>
             <p className="mt-1 text-sm text-[var(--text-secondary)]">
-              Signed in as <span className="font-medium text-[var(--text-primary)]">{email}</span>. Instructors see your Name and Roll Number on attendance and live rosters.
+              Signed in as <span className="font-medium text-[var(--text-primary)]">{email}</span>. Pick your background stream so live examples and study guides adapt cleanly for everyone.
             </p>
           </div>
 
@@ -122,19 +131,44 @@ export function OnboardingForm({
             </div>
 
             <div>
+              <label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-2">
+                <Compass className="h-3.5 w-3.5 text-[#F59E0B] dark:text-[#FACC15]" />
+                Your Background Stream (NEP)
+              </label>
+              <div className="flex flex-wrap gap-2">
+                {streamOptions.map((stream) => {
+                  const active = backgroundStream === stream;
+                  return (
+                    <button
+                      key={stream}
+                      type="button"
+                      onClick={() => setBackgroundStream(stream)}
+                      className={`rounded-full px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                        active
+                          ? 'bg-[var(--primary-btn)] text-[var(--primary-btn-text)] shadow-xs'
+                          : 'border border-[var(--border-subtle)] bg-[var(--surface-muted)] text-[var(--text-secondary)] hover:border-[#F59E0B]'
+                      }`}
+                    >
+                      {stream}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
               <label
                 htmlFor="rollNumber"
                 className="block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-1.5"
               >
-                Roll Number
+                Roll Number / College ID <span className="lowercase font-normal">(optional for Open NEP visitors)</span>
               </label>
               <input
                 id="rollNumber"
                 type="text"
-                required
                 value={rollNumber}
                 onChange={(e) => setRollNumber(e.target.value)}
-                placeholder="e.g. 24EE042"
+                placeholder="e.g. 24EE042 or leave blank for NEP-OPEN"
                 className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-4 py-2.5 text-sm font-mono text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#F59E0B]"
               />
             </div>
@@ -150,9 +184,9 @@ export function OnboardingForm({
           <button
             type="submit"
             disabled={saving}
-            className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--primary-btn)] px-5 py-3 text-sm font-semibold text-[var(--primary-btn-text)] transition hover:opacity-90 disabled:opacity-60 cursor-pointer"
+            className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--primary-btn)] px-5 py-3 text-sm font-semibold text-[var(--primary-btn-text)] transition hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
-            {saving ? 'Saving Profile...' : 'Save & Continue'}
+            {saving ? 'Saving...' : 'Enter Classrooms'}
             <ArrowRight className="h-4 w-4" />
           </button>
         </form>

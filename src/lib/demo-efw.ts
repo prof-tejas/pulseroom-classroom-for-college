@@ -268,6 +268,26 @@ $$\\Phi_E = \\oint_S \\vec{E} \\cdot d\\vec{A} = \\frac{Q_{\\text{enc}}}{\\varep
       calloutBody:
         'Gauss’s Law is **always true**, yet it is only useful for computing $\\vec{E}$ directly when spherical, cylindrical, or planar symmetry exists.',
       calloutTone: 'tip',
+      transition: 'slide',
+      bulletAnimation: 'spotlight',
+      speakerNotes:
+        'Remind Commerce/Arts NEP attendees that flux works just like total rain passing through a net or light escaping a bulb.',
+      intuitionMarkdown:
+        'Imagine a bright lightbulb sealed inside either a tiny glass marble or a giant room. Whether the container is small or huge, **100% of the light still passes through the walls** — only the bulb brightness ($Q_{\\text{enc}}$) sets total outflow!',
+      jargonTerms: [
+        {
+          term: 'Electric Flux',
+          plain: 'Total invisible force lines piercing outward through a closed surface area.',
+        },
+        {
+          term: 'Gaussian Surface',
+          plain: 'An imaginary 3D wrapper drawn around charges to measure total outflow cleanly.',
+        },
+        {
+          term: 'Permittivity (ε₀)',
+          plain: 'A vacuum constant measuring how easily empty space lets electric fields stretch across it.',
+        },
+      ],
     },
   },
   {

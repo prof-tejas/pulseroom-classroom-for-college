@@ -7,7 +7,11 @@ import {
   createAdminSupabaseClient,
   isServiceRoleConfigured,
 } from '@/lib/supabase/admin';
+import { getPublicAppSettings } from '@/lib/settings';
+import { isStaffRole, isSuperAdminRole } from '@/lib/roles';
 import type { Profile, UserRole } from '@/types/database';
+
+export { isStaffRole, isSuperAdminRole };
 
 export function parseAdminEmails(): string[] {
   const raw = process.env.ADMIN_EMAILS ?? '';
@@ -24,14 +28,29 @@ export function isEmailAdmin(email: string | undefined | null): boolean {
   return admins.includes(email.trim().toLowerCase());
 }
 
+function matchesFacultyDomain(
+  email: string | undefined | null,
+  allowedDomains: string[] | undefined
+): boolean {
+  if (!email || !allowedDomains || allowedDomains.length === 0) return false;
+  const domain = email.trim().toLowerCase().split('@')[1] ?? '';
+  if (!domain) return false;
+  return allowedDomains.some((d) => d.trim().toLowerCase() === domain);
+}
+
 /**
- * Ensures the user has a profile row and keeps `profiles.role` synchronized
- * with the `ADMIN_EMAILS` environment variable whenever configured.
+ * Ensures the user has a profile row and synchronizes `profiles.role`
+ * with `ADMIN_EMAILS`, DB-granted `'faculty'` roles, and institute domains.
  */
 export async function syncUserProfileAndRole(user: User): Promise<Profile | null> {
   const adminEmails = parseAdminEmails();
   const hasAdminList = adminEmails.length > 0;
-  const targetRole: UserRole = isEmailAdmin(user.email) ? 'admin' : 'student';
+  const envIsAdmin = isEmailAdmin(user.email);
+  const appSettings = await getPublicAppSettings();
+  const domainIsFaculty = matchesFacultyDomain(
+    user.email,
+    appSettings.allowedFacultyDomains
+  );
 
   if (isServiceRoleConfigured()) {
     const adminDb = createAdminSupabaseClient();
@@ -47,6 +66,12 @@ export async function syncUserProfileAndRole(user: User): Promise<Profile | null
       '';
 
     if (!existing) {
+      const initialRole: UserRole = envIsAdmin
+        ? 'admin'
+        : domainIsFaculty
+          ? 'faculty'
+          : 'student';
+
       const { data: inserted } = await adminDb
         .from('profiles')
         .upsert(
@@ -55,7 +80,7 @@ export async function syncUserProfileAndRole(user: User): Promise<Profile | null
             email: user.email ?? '',
             full_name: defaultName,
             roll_number: '',
-            role: hasAdminList ? targetRole : 'student',
+            role: initialRole,
           },
           { onConflict: 'id' }
         )
@@ -64,9 +89,23 @@ export async function syncUserProfileAndRole(user: User): Promise<Profile | null
       return (inserted as Profile | null) ?? null;
     }
 
-    const nextRole: UserRole = hasAdminList
-      ? targetRole
-      : (existing.role as UserRole);
+    const existingRole = existing.role as UserRole;
+    let nextRole: UserRole = existingRole;
+
+    if (envIsAdmin) {
+      nextRole = 'admin';
+    } else if (existingRole === 'faculty' || existingRole === 'admin') {
+      // Preserve faculty/admin roles granted dynamically via Super Admin UI / invite codes
+      if (hasAdminList && existingRole === 'admin') {
+        nextRole = 'admin';
+      } else {
+        nextRole = existingRole;
+      }
+    } else if (domainIsFaculty) {
+      nextRole = 'faculty';
+    } else {
+      nextRole = 'student';
+    }
 
     if (
       existing.role !== nextRole ||
@@ -87,7 +126,7 @@ export async function syncUserProfileAndRole(user: User): Promise<Profile | null
     return existing as Profile;
   }
 
-  // Fallback without service role key (cannot change role, reads/creates student row)
+  // Fallback without service role key
   const supabase = await createServerSupabaseClient();
   const { data: profile } = await supabase
     .from('profiles')
@@ -121,8 +160,12 @@ export async function getCurrentUserWithProfile(): Promise<{
 
 export function needsOnboarding(profile: Profile | null): boolean {
   if (!profile) return true;
-  if (profile.role === 'admin') {
+  if (isStaffRole(profile.role)) {
     return false;
   }
-  return !profile.full_name.trim() || !profile.roll_number.trim();
+  const hasName = Boolean(profile.full_name?.trim());
+  const hasIdentity = Boolean(
+    profile.roll_number?.trim() || profile.background_stream?.trim()
+  );
+  return !hasName || !hasIdentity;
 }

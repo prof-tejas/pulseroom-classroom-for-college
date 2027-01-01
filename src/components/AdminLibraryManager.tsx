@@ -272,6 +272,9 @@ function LibraryItemPreview({
 
 interface AdminLibraryManagerProps {
   classroomId: string;
+  courseId?: string | null;
+  currentUserId?: string;
+  isSuperAdmin?: boolean;
   items: LibraryItem[];
   configuredTabs?: string[];
   onItemsChanged: (items: LibraryItem[]) => void;
@@ -279,6 +282,9 @@ interface AdminLibraryManagerProps {
 
 export function AdminLibraryManager({
   classroomId,
+  courseId = null,
+  currentUserId,
+  isSuperAdmin = false,
   items,
   configuredTabs,
   onItemsChanged,
@@ -612,6 +618,7 @@ export function AdminLibraryManager({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           classroomId,
+          courseId,
           tab_name: resolveTabName(addForm),
           category_tag: addForm.categoryTag.trim() || 'General',
           title: addForm.title.trim(),
@@ -748,6 +755,10 @@ export function AdminLibraryManager({
               const isEditing = editingId === item.id && editForm !== null;
               const isPreviewing = previewingId === item.id && !isEditing;
               const showRaw = Boolean(rawCodeIds[item.id]);
+              const canMutate =
+                isSuperAdmin ||
+                !item.owner_id ||
+                item.owner_id === currentUserId;
 
               return (
                 <div
@@ -796,42 +807,46 @@ export function AdminLibraryManager({
                         )}
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          isEditing
-                            ? (setEditingId(null), setEditForm(null))
-                            : handleStartEdit(item)
-                        }
-                        className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold cursor-pointer ${
-                          isEditing
-                            ? 'border-[#F59E0B] bg-[var(--primary-btn)] text-[var(--primary-btn-text)]'
-                            : 'border-[var(--border-subtle)] hover:border-[#F59E0B]'
-                        }`}
-                        title="Edit library item"
-                      >
-                        {isEditing ? (
-                          <>
-                            <X className="h-3.5 w-3.5" />
-                            Cancel
-                          </>
-                        ) : (
-                          <>
-                            <Pencil className="h-3.5 w-3.5" />
-                            Edit
-                          </>
-                        )}
-                      </button>
+                      {canMutate && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              isEditing
+                                ? (setEditingId(null), setEditForm(null))
+                                : handleStartEdit(item)
+                            }
+                            className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold cursor-pointer ${
+                              isEditing
+                                ? 'border-[#F59E0B] bg-[var(--primary-btn)] text-[var(--primary-btn-text)]'
+                                : 'border-[var(--border-subtle)] hover:border-[#F59E0B]'
+                            }`}
+                            title="Edit library item"
+                          >
+                            {isEditing ? (
+                              <>
+                                <X className="h-3.5 w-3.5" />
+                                Cancel
+                              </>
+                            ) : (
+                              <>
+                                <Pencil className="h-3.5 w-3.5" />
+                                Edit
+                              </>
+                            )}
+                          </button>
 
-                      <button
-                        type="button"
-                        onClick={() => void handleDelete(item.id, item.title)}
-                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
-                        aria-label="Delete library item"
-                        title="Delete library item"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(item.id, item.title)}
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                            aria-label="Delete library item"
+                            title="Delete library item"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
 

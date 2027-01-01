@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   XCircle,
@@ -10,6 +10,11 @@ import {
   Info,
   AlertTriangle,
   Lightbulb,
+  Sprout,
+  Cpu,
+  HelpCircle,
+  Crosshair,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { MarkdownRenderer } from '@/components/MarkdownRenderer';
 import { EmbedFrame } from '@/components/EmbedFrame';
@@ -20,11 +25,14 @@ import type {
   DragDropBlockData,
   EmbedBlockData,
   FillBlankBlockData,
+  HotspotBlockData,
   LectureBlock,
   McqBlockData,
   NatBlockData,
   PollBlockData,
+  PresentationMetadata,
   ScqBlockData,
+  SliderBlockData,
   StudentResponse,
   TrueFalseBlockData,
 } from '@/types/database';
@@ -33,7 +41,10 @@ interface BlockPlayerProps {
   block: LectureBlock;
   revealStep: number;
   revealAnswer: boolean;
+  activeRound?: number;
   showAllContentSteps?: boolean;
+  showNepControls?: boolean;
+  animateTransition?: boolean;
   isTimerExpired: boolean;
   isSessionLive: boolean;
   existingResponse?: StudentResponse;
@@ -45,7 +56,10 @@ export function BlockPlayer({
   block,
   revealStep,
   revealAnswer,
+  activeRound = 1,
   showAllContentSteps = false,
+  showNepControls = false,
+  animateTransition = true,
   isTimerExpired,
   isSessionLive,
   existingResponse,
@@ -54,6 +68,8 @@ export function BlockPlayer({
 }: BlockPlayerProps) {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [nepLens, setNepLens] = useState<'technical' | 'intuition'>('technical');
+  const [activeJargonIdx, setActiveJargonIdx] = useState<number | null>(null);
 
   const initialAns = existingResponse?.answer_json as
     | Record<string, unknown>
@@ -93,9 +109,50 @@ export function BlockPlayer({
     const blankCount = (data.template?.match(/\{\{blank\}\}/g) ?? []).length;
     return Array.from({ length: blankCount }, () => '');
   });
+  const [hotspotPin, setHotspotPin] = useState<{
+    xPct: number;
+    yPct: number;
+  } | null>(() => {
+    if (
+      typeof initialAns?.xPct === 'number' &&
+      typeof initialAns?.yPct === 'number'
+    ) {
+      return { xPct: initialAns.xPct, yPct: initialAns.yPct };
+    }
+    return null;
+  });
+  const [sliderValue, setSliderValue] = useState<number>(() => {
+    if (typeof initialAns?.sliderValue === 'number') {
+      return initialAns.sliderValue;
+    }
+    if (block.type === 'slider') {
+      const d = block.content_json as SliderBlockData;
+      const min = typeof d.min === 'number' ? d.min : 0;
+      const max = typeof d.max === 'number' ? d.max : 100;
+      return Math.round(((min + max) / 2) * 100) / 100;
+    }
+    return 50;
+  });
+
+  const meta = (block.content_json ?? {}) as PresentationMetadata;
+  const transitionCls = useMemo(() => {
+    if (!animateTransition) return '';
+    switch (meta.transition) {
+      case 'zoom':
+        return 'slide-anim-zoom';
+      case 'morph':
+        return 'slide-anim-morph';
+      case 'fade':
+        return 'slide-anim-fade';
+      case 'slide':
+      default:
+        return 'slide-anim-slide';
+    }
+  }, [animateTransition, meta.transition]);
 
   const hasSubmitted = Boolean(existingResponse);
-  const canModifyPoll = block.type === 'poll' && !readOnly && isSessionLive && !isTimerExpired;
+  const canModifyPoll =
+    block.type === 'poll' && !readOnly && isSessionLive && !isTimerExpired;
   const isLocked =
     readOnly ||
     !isSessionLive ||
@@ -115,6 +172,93 @@ export function BlockPlayer({
     }
   };
 
+  const renderNepAssist = () => {
+    if (!showNepControls) return null;
+    const hasIntuition = Boolean(meta.intuitionMarkdown?.trim());
+    const jargon = meta.jargonTerms ?? [];
+    if (!hasIntuition && jargon.length === 0) return null;
+
+    return (
+      <div className="space-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {hasIntuition && (
+            <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] p-0.5 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setNepLens('technical')}
+                className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 cursor-pointer transition ${
+                  nepLens === 'technical'
+                    ? 'bg-[var(--primary-btn)] text-[var(--primary-btn-text)]'
+                    : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                <Cpu className="h-3.5 w-3.5" />
+                Core Slide
+              </button>
+              <button
+                type="button"
+                onClick={() => setNepLens('intuition')}
+                className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 cursor-pointer transition ${
+                  nepLens === 'intuition'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                <Sprout className="h-3.5 w-3.5" />
+                Intuition / Analogy
+              </button>
+            </div>
+          )}
+
+          {jargon.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-[var(--text-secondary)] flex items-center gap-1">
+                <HelpCircle className="h-3 w-3 text-[#F59E0B]" />
+                Terms:
+              </span>
+              {jargon.map((j, idx) => (
+                <button
+                  key={`${j.term}-${idx}`}
+                  type="button"
+                  onClick={() =>
+                    setActiveJargonIdx((prev) => (prev === idx ? null : idx))
+                  }
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold border transition cursor-pointer ${
+                    activeJargonIdx === idx
+                      ? 'border-[#F59E0B] bg-[#F59E0B]/20 text-[var(--text-primary)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--surface-muted)] text-[var(--text-secondary)] hover:border-[#F59E0B]'
+                  }`}
+                >
+                  {j.term}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {nepLens === 'intuition' && meta.intuitionMarkdown && (
+          <div className="rounded-xl border border-emerald-400/50 bg-emerald-500/10 p-3.5 text-sm space-y-1">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+              Plain-English Analogy (NEP Bridge)
+            </p>
+            <MarkdownRenderer content={meta.intuitionMarkdown} />
+          </div>
+        )}
+
+        {activeJargonIdx !== null && jargon[activeJargonIdx] && (
+          <div className="rounded-xl border border-[#F59E0B]/50 bg-[#F59E0B]/10 p-3 text-xs space-y-0.5">
+            <p className="font-bold text-[var(--text-primary)]">
+              {jargon[activeJargonIdx].term}
+            </p>
+            <p className="text-[var(--text-secondary)]">
+              {jargon[activeJargonIdx].plain}
+            </p>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderResultBanner = (explanation?: string, correctText?: string) => {
     if (!hasSubmitted && !revealAnswer) return null;
 
@@ -124,7 +268,7 @@ export function BlockPlayer({
           <CheckCircle2 className="h-5 w-5 shrink-0 text-amber-600 dark:text-[#FACC15]" />
           <div className="text-sm">
             <p className="font-semibold text-[var(--text-primary)]">
-              Response recorded!
+              Response recorded{activeRound > 1 ? ` (Round ${activeRound})` : ''}!
             </p>
             <p className="text-xs text-[var(--text-secondary)]">
               Waiting for instructor to reveal the answer and explanation.
@@ -208,18 +352,29 @@ export function BlockPlayer({
 
   const renderStatusNotices = () => (
     <>
+      {activeRound > 1 && block.type !== 'content' && block.type !== 'embed' && (
+        <div className="mb-3 inline-flex items-center gap-1.5 rounded-full bg-[#F59E0B]/20 border border-[#F59E0B]/50 px-3 py-1 text-xs font-bold text-amber-800 dark:text-[#FACC15]">
+          <Sparkles className="h-3.5 w-3.5" />
+          Think-Pair-Share · Round {activeRound} Re-Poll
+        </div>
+      )}
       {!readOnly && !isSessionLive && (
         <div className="mb-4 flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3.5 py-2.5 text-xs font-medium text-[var(--text-secondary)]">
           <Lock className="h-4 w-4 shrink-0" />
           Session is offline. Viewing in read-only mode.
         </div>
       )}
-      {!readOnly && isSessionLive && isTimerExpired && !hasSubmitted && block.type !== 'content' && block.type !== 'embed' && (
-        <div className="mb-4 flex items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 dark:border-rose-700/60 dark:bg-rose-950/40 dark:text-rose-200">
-          <Lock className="h-4 w-4 shrink-0" />
-          Timer expired — submissions are locked for this question.
-        </div>
-      )}
+      {!readOnly &&
+        isSessionLive &&
+        isTimerExpired &&
+        !hasSubmitted &&
+        block.type !== 'content' &&
+        block.type !== 'embed' && (
+          <div className="mb-4 flex items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 dark:border-rose-700/60 dark:bg-rose-950/40 dark:text-rose-200">
+            <Lock className="h-4 w-4 shrink-0" />
+            Timer expired — submissions are locked for this question.
+          </div>
+        )}
       {submitError && (
         <div className="mt-3 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800 dark:border-rose-700/60 dark:bg-rose-950/40 dark:text-rose-200">
           {submitError}
@@ -235,6 +390,7 @@ export function BlockPlayer({
     const visibleCount = showAllContentSteps
       ? bullets.length
       : Math.min(bullets.length, Math.max(0, revealStep));
+    const useSpotlight = (data.bulletAnimation ?? 'spotlight') === 'spotlight';
 
     const ToneIcon =
       data.calloutTone === 'warning'
@@ -244,7 +400,23 @@ export function BlockPlayer({
           : Info;
 
     return (
-      <div className="space-y-5">
+      <div className={`space-y-5 ${transitionCls}`}>
+        {data.imageDataUrl && (
+          <figure className="rounded-xl border border-[var(--border-subtle)] bg-black/5 dark:bg-white/5 overflow-hidden">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={data.imageDataUrl}
+              alt={data.imageCaption || block.title}
+              className="w-full max-h-[480px] object-contain mx-auto"
+            />
+            {data.imageCaption && (
+              <figcaption className="px-4 py-2 text-xs text-center text-[var(--text-secondary)]">
+                {data.imageCaption}
+              </figcaption>
+            )}
+          </figure>
+        )}
+
         {data.markdown && <MarkdownRenderer content={data.markdown} />}
 
         {bullets.length > 0 && (
@@ -262,19 +434,30 @@ export function BlockPlayer({
               </div>
             ) : (
               <ul className="space-y-2">
-                {bullets.slice(0, visibleCount).map((bullet, idx) => (
-                  <li
-                    key={idx}
-                    className="flex items-start gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-4 py-3 text-sm"
-                  >
-                    <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#F59E0B] dark:bg-[#FACC15] text-[11px] font-bold text-[#0F172A]">
-                      {idx + 1}
-                    </span>
-                    <div className="flex-1 min-w-0">
-                      <MarkdownRenderer content={bullet} />
-                    </div>
-                  </li>
-                ))}
+                {bullets.slice(0, visibleCount).map((bullet, idx) => {
+                  const isNewest = idx === visibleCount - 1 && !showAllContentSteps;
+                  const dimmed = useSpotlight && visibleCount > 1 && !isNewest;
+
+                  return (
+                    <li
+                      key={idx}
+                      className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm transition-all duration-300 ${
+                        isNewest
+                          ? 'border-[#F59E0B] dark:border-[#FACC15] bg-[#F59E0B]/10 shadow-xs'
+                          : dimmed
+                            ? 'border-[var(--border-subtle)] bg-[var(--surface-muted)] opacity-55'
+                            : 'border-[var(--border-subtle)] bg-[var(--surface-muted)]'
+                      }`}
+                    >
+                      <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#F59E0B] dark:bg-[#FACC15] text-[11px] font-bold text-[#0F172A]">
+                        {idx + 1}
+                      </span>
+                      <div className="flex-1 min-w-0">
+                        <MarkdownRenderer content={bullet} />
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
@@ -301,17 +484,44 @@ export function BlockPlayer({
             </div>
           </div>
         )}
+
+        {renderNepAssist()}
       </div>
     );
   }
 
-  // 2. EMBED (3D / Interactive HTML)
+  // 2. EMBED (3D / Interactive HTML with synced step bridge)
   if (block.type === 'embed') {
     const data = block.content_json as EmbedBlockData;
+    const steps = data.embedSteps ?? [];
+    const activeEmbedStep =
+      steps.length > 0 && revealStep > 0
+        ? steps[Math.min(steps.length - 1, revealStep - 1)]
+        : null;
+
     return (
-      <div className="space-y-4">
+      <div className={`space-y-4 ${transitionCls}`}>
         {data.description && <MarkdownRenderer content={data.description} />}
-        <EmbedFrame data={data} title={block.title} />
+        {activeEmbedStep && (
+          <div className="inline-flex items-center gap-2 rounded-full bg-[#F59E0B]/15 border border-[#F59E0B]/40 px-3 py-1 text-xs font-bold">
+            <span>Synced Simulation Step {revealStep}:</span>
+            <span>{activeEmbedStep.label}</span>
+          </div>
+        )}
+        <EmbedFrame
+          data={data}
+          title={block.title}
+          stepCommand={
+            activeEmbedStep
+              ? {
+                  id: revealStep,
+                  command: activeEmbedStep.command,
+                  label: activeEmbedStep.label,
+                }
+              : null
+          }
+        />
+        {renderNepAssist()}
       </div>
     );
   }
@@ -322,7 +532,7 @@ export function BlockPlayer({
     const options = data.options ?? [];
 
     return (
-      <div className="space-y-4">
+      <div className={`space-y-4 ${transitionCls}`}>
         {renderStatusNotices()}
         <MarkdownRenderer content={data.prompt ?? ''} />
 
@@ -380,6 +590,7 @@ export function BlockPlayer({
           </button>
         )}
 
+        {renderNepAssist()}
         {renderResultBanner(
           data.explanation,
           typeof data.correctIndex === 'number'
@@ -403,7 +614,7 @@ export function BlockPlayer({
     };
 
     return (
-      <div className="space-y-4">
+      <div className={`space-y-4 ${transitionCls}`}>
         {renderStatusNotices()}
         <MarkdownRenderer content={data.prompt ?? ''} />
         <p className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
@@ -462,6 +673,7 @@ export function BlockPlayer({
           </button>
         )}
 
+        {renderNepAssist()}
         {renderResultBanner(
           data.explanation,
           data.correctIndices
@@ -477,7 +689,7 @@ export function BlockPlayer({
     const data = block.content_json as TrueFalseBlockData;
 
     return (
-      <div className="space-y-4">
+      <div className={`space-y-4 ${transitionCls}`}>
         {renderStatusNotices()}
         <MarkdownRenderer content={data.prompt ?? ''} />
 
@@ -522,6 +734,7 @@ export function BlockPlayer({
           </button>
         )}
 
+        {renderNepAssist()}
         {renderResultBanner(
           data.explanation,
           typeof data.correctBoolean === 'boolean'
@@ -539,13 +752,13 @@ export function BlockPlayer({
     const data = block.content_json as NatBlockData;
 
     return (
-      <div className="space-y-4">
+      <div className={`space-y-4 ${transitionCls}`}>
         {renderStatusNotices()}
         <MarkdownRenderer content={data.prompt ?? ''} />
 
         <div className="space-y-2">
           <input
-            type={data.mode === 'numeric' ? 'text' : 'text'}
+            type="text"
             inputMode={data.mode === 'numeric' ? 'decimal' : 'text'}
             disabled={isLocked}
             value={natText}
@@ -572,6 +785,7 @@ export function BlockPlayer({
           </button>
         )}
 
+        {renderNepAssist()}
         {renderResultBanner(
           data.explanation,
           data.mode === 'numeric' && typeof data.numericTarget === 'number'
@@ -592,7 +806,7 @@ export function BlockPlayer({
       : order.length > 0;
 
     return (
-      <div className="space-y-4">
+      <div className={`space-y-4 ${transitionCls}`}>
         {renderStatusNotices()}
         <MarkdownRenderer content={data.prompt ?? ''} />
 
@@ -609,9 +823,7 @@ export function BlockPlayer({
           <button
             type="button"
             disabled={isLocked || submitting || !readyToSubmit}
-            onClick={() =>
-              handleSubmit(isMatch ? { matches } : { order })
-            }
+            onClick={() => handleSubmit(isMatch ? { matches } : { order })}
             className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--primary-btn)] px-6 py-2.5 text-sm font-semibold text-[var(--primary-btn-text)] transition hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
             <Send className="h-4 w-4" />
@@ -619,6 +831,7 @@ export function BlockPlayer({
           </button>
         )}
 
+        {renderNepAssist()}
         {renderResultBanner(
           data.explanation,
           isMatch
@@ -638,7 +851,7 @@ export function BlockPlayer({
     const parts = (data.template ?? '').split(/(\{\{blank\}\})/g);
 
     return (
-      <div className="space-y-4">
+      <div className={`space-y-4 ${transitionCls}`}>
         {renderStatusNotices()}
         {data.prompt && <MarkdownRenderer content={data.prompt} />}
 
@@ -685,6 +898,7 @@ export function BlockPlayer({
           </button>
         )}
 
+        {renderNepAssist()}
         {renderResultBanner(
           data.explanation,
           data.acceptedPerBlank
@@ -695,13 +909,13 @@ export function BlockPlayer({
     );
   }
 
-  // 9. QUICK POLL / CONFIDENCE CHECK
+  // 9. QUICK POLL
   if (block.type === 'poll') {
     const data = block.content_json as PollBlockData;
     const options = data.options ?? [];
 
     return (
-      <div className="space-y-4">
+      <div className={`space-y-4 ${transitionCls}`}>
         {renderStatusNotices()}
         <div className="inline-flex items-center gap-1.5 rounded-full bg-[#F59E0B]/15 px-3 py-1 text-xs font-semibold text-amber-800 dark:text-[#FACC15]">
           <Sparkles className="h-3.5 w-3.5" />
@@ -782,7 +996,171 @@ export function BlockPlayer({
           </button>
         )}
 
+        {renderNepAssist()}
         {renderResultBanner()}
+      </div>
+    );
+  }
+
+  // 10. TAP-THE-DIAGRAM HOTSPOT
+  if (block.type === 'hotspot') {
+    const data = block.content_json as HotspotBlockData;
+    const handleTapImage = (e: React.MouseEvent<HTMLDivElement>) => {
+      if (isLocked) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const xPct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+      const yPct = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+      setHotspotPin({
+        xPct: Math.round(xPct * 10) / 10,
+        yPct: Math.round(yPct * 10) / 10,
+      });
+    };
+
+    return (
+      <div className={`space-y-4 ${transitionCls}`}>
+        {renderStatusNotices()}
+        <div className="inline-flex items-center gap-1.5 rounded-full bg-[#F59E0B]/15 px-3 py-1 text-xs font-semibold text-amber-800 dark:text-[#FACC15]">
+          <Crosshair className="h-3.5 w-3.5" />
+          Tap the Target Zone on the Diagram
+        </div>
+        <MarkdownRenderer content={data.prompt ?? ''} />
+
+        <div
+          onClick={handleTapImage}
+          className={`relative rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] overflow-hidden select-none ${
+            isLocked ? 'cursor-default' : 'cursor-crosshair'
+          }`}
+        >
+          {data.imageUrl ? (
+            <>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={data.imageUrl}
+                alt={block.title}
+                draggable={false}
+                className="w-full max-h-[420px] object-contain mx-auto block"
+              />
+            </>
+          ) : (
+            <div className="h-56 flex items-center justify-center text-xs text-[var(--text-secondary)]">
+              Diagram image not configured yet.
+            </div>
+          )}
+
+          {hotspotPin && (
+            <div
+              className="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+              style={{ left: `${hotspotPin.xPct}%`, top: `${hotspotPin.yPct}%` }}
+            >
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#F59E0B] border-2 border-white shadow-md text-[10px] font-bold text-[#0F172A]">
+                ●
+              </span>
+            </div>
+          )}
+
+          {revealAnswer &&
+            typeof data.targetX === 'number' &&
+            typeof data.targetY === 'number' && (
+              <div
+                className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-emerald-500 bg-emerald-500/20 pointer-events-none"
+                style={{
+                  left: `${data.targetX}%`,
+                  top: `${data.targetY}%`,
+                  width: `${(data.toleranceRadius ?? 12) * 2}%`,
+                  aspectRatio: '1 / 1',
+                }}
+              />
+            )}
+        </div>
+
+        {!readOnly && !hasSubmitted && (
+          <button
+            type="button"
+            disabled={isLocked || submitting || !hotspotPin}
+            onClick={() => hotspotPin && handleSubmit(hotspotPin)}
+            className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--primary-btn)] px-6 py-2.5 text-sm font-semibold text-[var(--primary-btn-text)] transition hover:opacity-90 disabled:opacity-50 cursor-pointer"
+          >
+            <Send className="h-4 w-4" />
+            {submitting
+              ? 'Submitting Pin...'
+              : hotspotPin
+                ? `Lock Pin (${Math.round(hotspotPin.xPct)}%, ${Math.round(hotspotPin.yPct)}%)`
+                : 'Tap diagram above first'}
+          </button>
+        )}
+
+        {renderNepAssist()}
+        {renderResultBanner(
+          data.explanation,
+          typeof data.targetX === 'number' && typeof data.targetY === 'number'
+            ? `Target Zone (${Math.round(data.targetX)}%, ${Math.round(data.targetY)}%)`
+            : undefined
+        )}
+      </div>
+    );
+  }
+
+  // 11. ESTIMATION SLIDER DUEL
+  if (block.type === 'slider') {
+    const data = block.content_json as SliderBlockData;
+    const min = typeof data.min === 'number' ? data.min : 0;
+    const max = typeof data.max === 'number' ? data.max : 100;
+    const step = typeof data.step === 'number' && data.step > 0 ? data.step : 1;
+    const unit = data.unit ?? '';
+
+    return (
+      <div className={`space-y-4 ${transitionCls}`}>
+        {renderStatusNotices()}
+        <div className="inline-flex items-center gap-1.5 rounded-full bg-[#F59E0B]/15 px-3 py-1 text-xs font-semibold text-amber-800 dark:text-[#FACC15]">
+          <SlidersHorizontal className="h-3.5 w-3.5" />
+          Estimation Slider
+        </div>
+        <MarkdownRenderer content={data.prompt ?? ''} />
+
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-mono text-[var(--text-secondary)]">
+              {min}{unit ? ` ${unit}` : ''}
+            </span>
+            <span className="rounded-xl bg-[#F59E0B] dark:bg-[#FACC15] px-4 py-1.5 font-mono text-lg font-extrabold text-[#0F172A]">
+              {sliderValue}{unit ? ` ${unit}` : ''}
+            </span>
+            <span className="text-xs font-mono text-[var(--text-secondary)]">
+              {max}{unit ? ` ${unit}` : ''}
+            </span>
+          </div>
+          <input
+            type="range"
+            min={min}
+            max={max}
+            step={step}
+            disabled={isLocked}
+            value={sliderValue}
+            onChange={(e) => setSliderValue(Number(e.target.value))}
+            className="w-full h-3 rounded-lg accent-[#F59E0B] cursor-pointer"
+          />
+        </div>
+
+        {!readOnly && !hasSubmitted && (
+          <button
+            type="button"
+            disabled={isLocked || submitting}
+            onClick={() => handleSubmit({ sliderValue })}
+            className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--primary-btn)] px-6 py-2.5 text-sm font-semibold text-[var(--primary-btn-text)] transition hover:opacity-90 disabled:opacity-50 cursor-pointer"
+          >
+            <Send className="h-4 w-4" />
+            {submitting ? 'Submitting...' : 'Lock Estimate'}
+          </button>
+        )}
+
+        {renderNepAssist()}
+        {renderResultBanner(
+          data.explanation,
+          typeof data.targetValue === 'number'
+            ? `${data.targetValue}${unit ? ` ${unit}` : ''} (±${data.tolerance ?? 5})`
+            : undefined
+        )}
       </div>
     );
   }

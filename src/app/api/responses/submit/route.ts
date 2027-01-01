@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server';
-import { createServerSupabaseClient } from '@/lib/supabase/server';
+import { isStaffRole } from '@/lib/auth';
+import { computeStudentStreak, gradeBlockResponse } from '@/lib/quiz';
+import { normalizeClassroomSettings } from '@/lib/settings';
 import { createAdminSupabaseClient, isServiceRoleConfigured } from '@/lib/supabase/admin';
-import { gradeBlockResponse } from '@/lib/quiz';
-import type { AnswerJson, Lecture, LectureBlock } from '@/types/database';
+import { createServerSupabaseClient } from '@/lib/supabase/server';
+import type { AnswerJson, Lecture, LectureBlock, StudentResponse } from '@/types/database';
 
 export async function POST(request: Request) {
   try {
@@ -32,19 +34,24 @@ export async function POST(request: Request) {
 
     const db = isServiceRoleConfigured() ? createAdminSupabaseClient() : supabase;
 
-    // Verify membership or admin
-    const [{ data: profile }, { data: membership }] = await Promise.all([
-      db.from('profiles').select('role').eq('id', user.id).maybeSingle(),
-      db
-        .from('classroom_members')
-        .select('is_blocked')
-        .eq('classroom_id', classroomId)
-        .eq('user_id', user.id)
-        .maybeSingle(),
-    ]);
+    const [{ data: profile }, { data: membership }, { data: classroom }] =
+      await Promise.all([
+        db.from('profiles').select('role').eq('id', user.id).maybeSingle(),
+        db
+          .from('classroom_members')
+          .select('is_blocked')
+          .eq('classroom_id', classroomId)
+          .eq('user_id', user.id)
+          .maybeSingle(),
+        db
+          .from('classrooms')
+          .select('settings_json')
+          .eq('id', classroomId)
+          .maybeSingle(),
+      ]);
 
-    const isAdmin = profile?.role === 'admin';
-    if (!isAdmin && (!membership || membership.is_blocked)) {
+    const staff = isStaffRole(profile?.role);
+    if (!staff && (!membership || membership.is_blocked)) {
       return NextResponse.json(
         { error: 'You do not have active access to this classroom.' },
         { status: 403 }
@@ -76,14 +83,13 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!typedLecture.is_live && !isAdmin) {
+    if (!typedLecture.is_live && !staff) {
       return NextResponse.json(
         { error: 'This session is currently offline.' },
         { status: 400 }
       );
     }
 
-    // Enforce timer expiry lock (1.5s grace window for network delay)
     if (typedLecture.timer_ends_at) {
       const expiresAtMs = new Date(typedLecture.timer_ends_at).getTime();
       if (Date.now() > expiresAtMs + 1500) {
@@ -94,24 +100,79 @@ export async function POST(request: Request) {
       }
     }
 
-    // Check if student already submitted for this block
-    const { data: existing } = await db
+    const roundNumber = Math.max(1, typedLecture.active_round ?? 1);
+
+    // Check existing response for the current round
+    let existing: { id: string } | null = null;
+    const { data: existingWithRound, error: roundCheckErr } = await db
       .from('student_responses')
       .select('id')
       .eq('block_id', blockId)
       .eq('user_id', user.id)
+      .eq('round_number', roundNumber)
       .maybeSingle();
+
+    if (roundCheckErr && /round_number/i.test(roundCheckErr.message)) {
+      const { data: legacyExisting } = await db
+        .from('student_responses')
+        .select('id')
+        .eq('block_id', blockId)
+        .eq('user_id', user.id)
+        .maybeSingle();
+      existing = legacyExisting;
+    } else {
+      existing = existingWithRound;
+    }
 
     if (existing && typedBlock.type !== 'poll') {
       return NextResponse.json(
-        { error: 'You have already submitted an answer for this question.' },
+        { error: 'You have already submitted an answer for this question round.' },
         { status: 409 }
       );
     }
 
     const grade = gradeBlockResponse(typedBlock, answer);
+    const settings = normalizeClassroomSettings(classroom?.settings_json);
 
-    const { data: saved, error: saveErr } = await db
+    // Compute streak bonus if enabled and student answered correctly
+    const { data: priorResponses } = await db
+      .from('student_responses')
+      .select('*')
+      .eq('classroom_id', classroomId)
+      .eq('user_id', user.id)
+      .neq('block_id', blockId);
+
+    const priorStreak = computeStudentStreak(
+      (priorResponses ?? []) as StudentResponse[]
+    );
+    const nextStreak =
+      grade.isCorrect === true
+        ? priorStreak + 1
+        : grade.isCorrect === false
+          ? 0
+          : priorStreak;
+
+    const streakBonus =
+      settings.enableStreaks &&
+      grade.isCorrect === true &&
+      nextStreak >= 2 &&
+      roundNumber === 1
+        ? settings.streakBonusPoints
+        : 0;
+
+    const finalPoints = grade.pointsAwarded + streakBonus;
+
+    // If Think-Pair-Share Round 2+, zero previous round points so student doesn't double-score
+    if (roundNumber > 1) {
+      await db
+        .from('student_responses')
+        .update({ points_awarded: 0 })
+        .eq('block_id', blockId)
+        .eq('user_id', user.id)
+        .lt('round_number', roundNumber);
+    }
+
+    let { data: saved, error: saveErr } = await db
       .from('student_responses')
       .upsert(
         {
@@ -119,22 +180,44 @@ export async function POST(request: Request) {
           lecture_id: lectureId,
           block_id: blockId,
           user_id: user.id,
+          round_number: roundNumber,
           answer_json: answer,
           normalized_text: grade.normalizedText,
           is_correct: grade.isCorrect,
-          points_awarded: grade.pointsAwarded,
+          points_awarded: finalPoints,
           submitted_at: new Date().toISOString(),
         },
-        { onConflict: 'block_id,user_id' }
+        { onConflict: 'block_id,user_id,round_number' }
       )
       .select('*')
       .single();
+
+    if (saveErr && /round_number/i.test(saveErr.message)) {
+      ({ data: saved, error: saveErr } = await db
+        .from('student_responses')
+        .upsert(
+          {
+            classroom_id: classroomId,
+            lecture_id: lectureId,
+            block_id: blockId,
+            user_id: user.id,
+            answer_json: answer,
+            normalized_text: grade.normalizedText,
+            is_correct: grade.isCorrect,
+            points_awarded: finalPoints,
+            submitted_at: new Date().toISOString(),
+          },
+          { onConflict: 'block_id,user_id' }
+        )
+        .select('*')
+        .single());
+    }
 
     if (saveErr) {
       return NextResponse.json({ error: saveErr.message }, { status: 500 });
     }
 
-    if (!isAdmin) {
+    if (!staff) {
       try {
         await db.from('lecture_attendance').upsert(
           {
@@ -146,17 +229,18 @@ export async function POST(request: Request) {
           { onConflict: 'lecture_id,user_id' }
         );
       } catch {
-        // Ignore if lecture_attendance table is not migrated yet
+        // Ignore if unmigrated
       }
     }
 
     const { data: allScores } = await db
       .from('student_responses')
-      .select('points_awarded')
+      .select('*')
       .eq('classroom_id', classroomId)
       .eq('user_id', user.id);
 
-    const totalPoints = (allScores ?? []).reduce(
+    const typedScores = (allScores ?? []) as StudentResponse[];
+    const totalPoints = typedScores.reduce(
       (sum, row) => sum + (row.points_awarded ?? 0),
       0
     );
@@ -164,6 +248,8 @@ export async function POST(request: Request) {
     return NextResponse.json({
       response: saved,
       totalPoints,
+      streakCount: computeStudentStreak(typedScores),
+      roundNumber,
     });
   } catch (err) {
     return NextResponse.json(

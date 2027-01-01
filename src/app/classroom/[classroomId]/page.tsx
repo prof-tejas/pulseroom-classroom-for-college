@@ -1,12 +1,14 @@
 import { redirect } from 'next/navigation';
-import { getCurrentUserWithProfile, needsOnboarding } from '@/lib/auth';
+import { getCurrentUserWithProfile, isStaffRole, needsOnboarding } from '@/lib/auth';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { createAdminSupabaseClient, isServiceRoleConfigured } from '@/lib/supabase/admin';
-import { sanitizeBlockForStudent } from '@/lib/quiz';
+import { computeStudentStreak, sanitizeBlockForStudent } from '@/lib/quiz';
+import { normalizeClassroomSettings } from '@/lib/settings';
 import { StudentClassroomShell } from '@/components/StudentClassroomShell';
 import { RemovedScreen } from '@/components/RemovedScreen';
 import type {
   Classroom,
+  Course,
   Lecture,
   LectureBlock,
   LibraryItem,
@@ -36,23 +38,6 @@ export default async function ClassroomPage({
   const supabase = await createServerSupabaseClient();
   const db = isServiceRoleConfigured() ? createAdminSupabaseClient() : supabase;
 
-  const { data: membership } = await db
-    .from('classroom_members')
-    .select('id, is_blocked')
-    .eq('classroom_id', classroomId)
-    .eq('user_id', auth.user.id)
-    .maybeSingle();
-
-  const isAdmin = auth.profile.role === 'admin';
-
-  if (membership?.is_blocked && !isAdmin) {
-    return <RemovedScreen mode="blocked" />;
-  }
-
-  if (!membership && !isAdmin) {
-    redirect('/');
-  }
-
   const { data: classroom } = await db
     .from('classrooms')
     .select('*')
@@ -63,13 +48,60 @@ export default async function ClassroomPage({
     redirect('/');
   }
 
+  let { data: membership } = await db
+    .from('classroom_members')
+    .select('id, is_blocked')
+    .eq('classroom_id', classroomId)
+    .eq('user_id', auth.user.id)
+    .maybeSingle();
+
+  const staff = isStaffRole(auth.profile.role);
+
+  if (membership?.is_blocked && !staff) {
+    return <RemovedScreen mode="blocked" />;
+  }
+
+  const settings = normalizeClassroomSettings(classroom.settings_json);
+
+  // 1-tap seamless Open NEP link support if student opens shared QR/URL directly
+  if (!membership && !staff) {
+    if (settings.isOpenNep) {
+      if (isServiceRoleConfigured()) {
+        await db.from('classroom_members').insert({
+          classroom_id: classroomId,
+          user_id: auth.user.id,
+          is_blocked: false,
+        });
+      } else {
+        await supabase.rpc('join_open_nep_classroom', {
+          p_classroom_id: classroomId,
+        });
+      }
+      const { data: createdMem } = await db
+        .from('classroom_members')
+        .select('id, is_blocked')
+        .eq('classroom_id', classroomId)
+        .eq('user_id', auth.user.id)
+        .maybeSingle();
+      membership = createdMem;
+    } else {
+      redirect('/');
+    }
+  }
+
   const [
+    coursesRes,
     { data: lectures },
     { data: libraryItems },
     { data: responses },
     { data: notes },
     { data: checklistProgress },
   ] = await Promise.all([
+    db
+      .from('courses')
+      .select('*, faculty_profile:profiles(id, full_name, email)')
+      .eq('classroom_id', classroomId)
+      .order('order_index', { ascending: true }),
     db
       .from('lectures')
       .select('*')
@@ -97,6 +129,9 @@ export default async function ClassroomPage({
       .eq('user_id', auth.user.id),
   ]);
 
+  const typedCourses = coursesRes.error
+    ? []
+    : ((coursesRes.data ?? []) as Course[]);
   const typedLectures = (lectures ?? []) as Lecture[];
   const activeLecture =
     typedLectures.find((l) => l.is_live) ??
@@ -104,7 +139,7 @@ export default async function ClassroomPage({
     typedLectures[0] ??
     null;
 
-  if (!isAdmin && activeLecture?.is_live && membership && !membership.is_blocked) {
+  if (!staff && activeLecture?.is_live && membership && !membership.is_blocked) {
     try {
       await db.from('lecture_attendance').upsert(
         {
@@ -120,9 +155,11 @@ export default async function ClassroomPage({
     }
   }
 
-  const answeredBlockIds = new Set(
-    (responses ?? []).map((r: { block_id: string }) => r.block_id)
+  const typedResponses = (responses ?? []) as StudentResponse[];
+  const answeredKeys = new Set(
+    typedResponses.map((r) => `${r.block_id}:${r.round_number ?? 1}`)
   );
+  const answeredAny = new Set(typedResponses.map((r) => r.block_id));
 
   const lectureIds = typedLectures.map((l) => l.id);
   let blocks: LectureBlock[] = [];
@@ -134,13 +171,15 @@ export default async function ClassroomPage({
       .order('order_index', { ascending: true });
 
     blocks = ((rawBlocks ?? []) as LectureBlock[]).map((b) => {
-      if (isAdmin) return b;
+      if (staff) return b;
+      const lec = typedLectures.find((l) => l.id === b.lecture_id);
+      const round = lec?.active_round ?? 1;
       const isCurrentLiveBlock =
         activeLecture?.id === b.lecture_id &&
         activeLecture?.current_block_id === b.id;
       const canReveal = isCurrentLiveBlock
         ? Boolean(activeLecture?.reveal_answer)
-        : answeredBlockIds.has(b.id);
+        : answeredKeys.has(`${b.id}:${round}`) || answeredAny.has(b.id);
       return sanitizeBlockForStudent(b, canReveal);
     });
   }
@@ -149,15 +188,17 @@ export default async function ClassroomPage({
     <StudentClassroomShell
       profile={auth.profile}
       initialClassroom={classroom as Classroom}
+      initialCourses={typedCourses}
       initialLectures={typedLectures}
       initialActiveLecture={activeLecture}
       initialBlocks={blocks}
       initialLibraryItems={(libraryItems ?? []) as LibraryItem[]}
-      initialResponses={(responses ?? []) as StudentResponse[]}
+      initialResponses={typedResponses}
       initialNotes={(notes ?? []) as StudentNote[]}
       initialChecklistProgress={
         (checklistProgress ?? []) as StudentChecklistProgress[]
       }
+      initialStreakCount={computeStudentStreak(typedResponses)}
       initiallyBlocked={false}
     />
   );

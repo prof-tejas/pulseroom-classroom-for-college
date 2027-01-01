@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
-import { getCurrentUserWithProfile } from '@/lib/auth';
-import { getPublicAppSettings } from '@/lib/settings';
+import { getCurrentUserWithProfile, isStaffRole } from '@/lib/auth';
+import { getPublicAppSettings, normalizeClassroomSettings } from '@/lib/settings';
 import { createAdminSupabaseClient, isServiceRoleConfigured } from '@/lib/supabase/admin';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import {
@@ -17,13 +17,13 @@ export default async function AdminPage() {
     redirect('/?next=/admin');
   }
 
-  if (auth.profile.role !== 'admin') {
+  if (!isStaffRole(auth.profile.role)) {
     return (
       <div className="min-h-screen bg-[var(--canvas)] text-[var(--text-primary)] flex items-center justify-center p-6">
         <div className="max-w-md w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-7 text-center space-y-4">
-          <h1 className="text-xl font-bold">Instructor Access Only</h1>
+          <h1 className="text-xl font-bold">Faculty &amp; Instructor Access Only</h1>
           <p className="text-sm text-[var(--text-secondary)]">
-            Your account ({auth.user.email}) is not listed in <code className="font-mono">ADMIN_EMAILS</code>.
+            Your account ({auth.user.email}) currently has student access. Ask your Super Admin for a Faculty Invite Code (redeemable on Student Home) or role upgrade.
           </p>
           <Link
             href="/"
@@ -40,16 +40,24 @@ export default async function AdminPage() {
     ? createAdminSupabaseClient()
     : await createServerSupabaseClient();
 
-  const [{ data: classrooms }, { data: members }, { data: lectures }, siteSettings] =
-    await Promise.all([
-      db
-        .from('classrooms')
-        .select('*')
-        .order('created_at', { ascending: false }),
-      db.from('classroom_members').select('classroom_id, is_blocked'),
-      db.from('lectures').select('classroom_id, is_live'),
-      getPublicAppSettings(),
-    ]);
+  const [
+    { data: classrooms },
+    { data: members },
+    { data: lectures },
+    coursesRes,
+    siteSettings,
+  ] = await Promise.all([
+    db
+      .from('classrooms')
+      .select('*')
+      .order('created_at', { ascending: false }),
+    db.from('classroom_members').select('classroom_id, is_blocked'),
+    db
+      .from('lectures')
+      .select('classroom_id, is_live, owner_id, course_id'),
+    db.from('courses').select('id, classroom_id, faculty_id, title'),
+    getPublicAppSettings(),
+  ]);
 
   const memberCountMap = new Map<string, number>();
   for (const m of members ?? []) {
@@ -61,25 +69,58 @@ export default async function AdminPage() {
     }
   }
 
+  const myCourseCountMap = new Map<string, number>();
+  const totalCourseCountMap = new Map<string, number>();
+  if (!coursesRes.error && coursesRes.data) {
+    for (const c of coursesRes.data) {
+      totalCourseCountMap.set(
+        c.classroom_id,
+        (totalCourseCountMap.get(c.classroom_id) ?? 0) + 1
+      );
+      if (c.faculty_id === auth.profile.id) {
+        myCourseCountMap.set(
+          c.classroom_id,
+          (myCourseCountMap.get(c.classroom_id) ?? 0) + 1
+        );
+      }
+    }
+  }
+
   const lectureCountMap = new Map<string, number>();
+  const myLectureCountMap = new Map<string, number>();
   const liveMap = new Map<string, boolean>();
   for (const l of lectures ?? []) {
     lectureCountMap.set(
       l.classroom_id,
       (lectureCountMap.get(l.classroom_id) ?? 0) + 1
     );
+    if ((l as { owner_id?: string | null }).owner_id === auth.profile.id) {
+      myLectureCountMap.set(
+        l.classroom_id,
+        (myLectureCountMap.get(l.classroom_id) ?? 0) + 1
+      );
+    }
     if (l.is_live) liveMap.set(l.classroom_id, true);
   }
 
-  const summaries: AdminClassroomSummary[] = (classrooms ?? []).map((c) => ({
-    id: c.id,
-    title: c.title,
-    description: c.description,
-    join_code: c.join_code,
-    member_count: memberCountMap.get(c.id) ?? 0,
-    lecture_count: lectureCountMap.get(c.id) ?? 0,
-    is_live: liveMap.get(c.id) ?? false,
-  }));
+  const summaries: AdminClassroomSummary[] = (classrooms ?? []).map((c) => {
+    const clsSettings = normalizeClassroomSettings(c.settings_json);
+    return {
+      id: c.id,
+      title: c.title,
+      description: c.description,
+      join_code: c.join_code,
+      admin_id: c.admin_id,
+      member_count: memberCountMap.get(c.id) ?? 0,
+      lecture_count: lectureCountMap.get(c.id) ?? 0,
+      my_lecture_count: myLectureCountMap.get(c.id) ?? 0,
+      course_count: totalCourseCountMap.get(c.id) ?? 0,
+      my_course_count: myCourseCountMap.get(c.id) ?? 0,
+      is_live: liveMap.get(c.id) ?? false,
+      is_open_nep: clsSettings.isOpenNep,
+      live_concurrency_mode: clsSettings.liveConcurrencyMode,
+    };
+  });
 
   return (
     <AdminDashboardClient

@@ -12,13 +12,21 @@ import {
   X,
 } from 'lucide-react';
 import { normalizeClassroomSettings } from '@/lib/settings';
-import type { Classroom, ClassroomSettings, Lecture } from '@/types/database';
+import type {
+  Classroom,
+  ClassroomSettings,
+  Lecture,
+  LiveConcurrencyMode,
+} from '@/types/database';
 
 interface AdminClassroomSettingsModalProps {
   open: boolean;
   onClose: () => void;
   classroom: Classroom;
   lectures: Lecture[];
+  canEditCohort?: boolean;
+  currentUserId?: string;
+  isSuperAdmin?: boolean;
   onClassroomUpdated: (classroom: Classroom) => void;
   onLecturesUpdated: (lectures: Lecture[]) => void;
 }
@@ -28,6 +36,9 @@ export function AdminClassroomSettingsModal({
   onClose,
   classroom,
   lectures,
+  canEditCohort = true,
+  currentUserId,
+  isSuperAdmin = false,
   onClassroomUpdated,
   onLecturesUpdated,
 }: AdminClassroomSettingsModalProps) {
@@ -53,6 +64,15 @@ export function AdminClassroomSettingsModal({
   const [announcementBanner, setAnnouncementBanner] = useState(
     initial.announcementBanner
   );
+  const [isOpenNep, setIsOpenNep] = useState(initial.isOpenNep);
+  const [liveConcurrencyMode, setLiveConcurrencyMode] =
+    useState<LiveConcurrencyMode>(initial.liveConcurrencyMode);
+  const [enableStreaks, setEnableStreaks] = useState(initial.enableStreaks);
+  const [streakBonusPoints, setStreakBonusPoints] = useState(
+    initial.streakBonusPoints
+  );
+  const [showCourseAndOverallLeaderboard, setShowCourseAndOverallLeaderboard] =
+    useState(initial.showCourseAndOverallLeaderboard);
 
   const [editingLectureId, setEditingLectureId] = useState<string | null>(null);
   const [editingLectureTitle, setEditingLectureTitle] = useState('');
@@ -68,6 +88,7 @@ export function AdminClassroomSettingsModal({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditCohort) return;
     setSaving(true);
     setError(null);
     setSavedNotice(false);
@@ -84,6 +105,11 @@ export function AdminClassroomSettingsModal({
       showLeaderboardToStudents,
       allowAnonymousLeaderboard,
       announcementBanner: announcementBanner.trim(),
+      isOpenNep,
+      liveConcurrencyMode,
+      enableStreaks,
+      streakBonusPoints: Math.min(50, Math.max(0, Number(streakBonusPoints) || 0)),
+      showCourseAndOverallLeaderboard,
     };
 
     try {
@@ -148,10 +174,12 @@ export function AdminClassroomSettingsModal({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, title: trimmed }),
     });
-    const data = (await res.json()) as { lecture?: Lecture };
+    const data = (await res.json()) as { lecture?: Lecture; error?: string };
     if (res.ok && data.lecture) {
       onLecturesUpdated(lectures.map((l) => (l.id === id ? data.lecture! : l)));
       setEditingLectureId(null);
+    } else if (data.error) {
+      setError(data.error);
     }
   };
 
@@ -164,8 +192,15 @@ export function AdminClassroomSettingsModal({
     });
     if (res.ok) {
       onLecturesUpdated(lectures.filter((l) => l.id !== id));
+    } else {
+      const d = (await res.json()) as { error?: string };
+      setError(d.error ?? 'Failed to delete lecture.');
     }
   };
+
+  const ownedLectures = lectures.filter(
+    (l) => isSuperAdmin || !l.owner_id || l.owner_id === currentUserId
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/60">
@@ -177,10 +212,10 @@ export function AdminClassroomSettingsModal({
             </span>
             <div>
               <h2 className="text-lg font-bold tracking-tight">
-                Dynamic Classroom Settings
+                Dynamic Cohort &amp; NEP Settings
               </h2>
               <p className="text-xs text-[var(--text-secondary)]">
-                Configure tabs, timer presets, announcements, join code &amp; leaderboard controls — no code edits needed.
+                Configure NEP open access, faculty live concurrency, streaks, tabs &amp; lectures.
               </p>
             </div>
           </div>
@@ -197,7 +232,7 @@ export function AdminClassroomSettingsModal({
           {/* General Info */}
           <section className="space-y-3">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-              Classroom Details
+              Cohort Details {canEditCohort ? '' : '(Managed by Cohort Owner / Super Admin)'}
             </h3>
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
@@ -205,6 +240,7 @@ export function AdminClassroomSettingsModal({
                 <input
                   type="text"
                   required
+                  disabled={!canEditCohort}
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   className={inputCls}
@@ -217,19 +253,22 @@ export function AdminClassroomSettingsModal({
                 <div className="flex gap-2">
                   <input
                     type="text"
+                    disabled={!canEditCohort}
                     value={joinCode}
                     onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
                     maxLength={12}
                     className={`${inputCls} font-mono font-bold tracking-wider uppercase`}
                   />
-                  <button
-                    type="button"
-                    onClick={() => void handleRegenerateJoinCode()}
-                    title="Generate random join code"
-                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] hover:border-[#F59E0B] cursor-pointer"
-                  >
-                    <RefreshCw className="h-4 w-4" />
-                  </button>
+                  {canEditCohort && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRegenerateJoinCode()}
+                      title="Generate random join code"
+                      className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] hover:border-[#F59E0B] cursor-pointer"
+                    >
+                      <RefreshCw className="h-4 w-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -237,6 +276,7 @@ export function AdminClassroomSettingsModal({
               <label className="block text-xs font-semibold mb-1">Description</label>
               <textarea
                 rows={2}
+                disabled={!canEditCohort}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 className={inputCls}
@@ -244,149 +284,231 @@ export function AdminClassroomSettingsModal({
             </div>
             <div>
               <label className="block text-xs font-semibold mb-1">
-                Live Announcement Banner (shown to students when non-empty)
+                Live Announcement Banner
               </label>
               <input
                 type="text"
+                disabled={!canEditCohort}
                 value={announcementBanner}
                 onChange={(e) => setAnnouncementBanner(e.target.value)}
-                placeholder="e.g. Quiz starts in 2 minutes! Open the Live tab."
+                placeholder="e.g. NEP Bridge Primer is open for all streams!"
                 className={inputCls}
               />
             </div>
           </section>
 
-          {/* Timer & Defaults */}
+          {/* NEP Open Access & Multi-Faculty Concurrency */}
           <section className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-              Timer &amp; Scoring Defaults
+              NEP Open Enrollment &amp; Multi-Faculty Live Rules
             </h3>
-            <div className="grid gap-3 sm:grid-cols-2">
+
+            <label className="flex items-start gap-2.5 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={!canEditCohort}
+                checked={isOpenNep}
+                onChange={(e) => setIsOpenNep(e.target.checked)}
+                className="mt-1 h-4 w-4 accent-[#F59E0B]"
+              />
+              <span>
+                <strong>Open NEP Classroom (Open for Everyone)</strong>
+                <span className="block text-xs text-[var(--text-secondary)]">
+                  Lists this cohort in the Open NEP Catalog on the home page so students from any department can join in 1 tap.
+                </span>
+              </span>
+            </label>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                Course Live Concurrency Mode
+              </label>
+              <select
+                disabled={!canEditCohort}
+                value={liveConcurrencyMode}
+                onChange={(e) =>
+                  setLiveConcurrencyMode(e.target.value as LiveConcurrencyMode)
+                }
+                className={inputCls}
+              >
+                <option value="single">
+                  Single Live Lecture Slot (Going live pauses other faculty sessions in this cohort)
+                </option>
+                <option value="parallel">
+                  Parallel NEP Courses Allowed (Multiple faculty can go live simultaneously; students pick their course)
+                </option>
+              </select>
+            </div>
+          </section>
+
+          {/* Timer, Streaks & Leaderboard Controls */}
+          <section className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              Timers, Streaks &amp; Dual Leaderboards
+            </h3>
+            <div className="grid gap-3 sm:grid-cols-3">
               <div>
                 <label className="block text-xs font-semibold mb-1">
-                  Timer Presets (minutes, comma-separated)
+                  Timer Presets (min)
                 </label>
                 <input
                   type="text"
+                  disabled={!canEditCohort}
                   value={timerPresetsText}
                   onChange={(e) => setTimerPresetsText(e.target.value)}
-                  placeholder="1, 2, 3, 5, 10"
                   className={inputCls}
                 />
               </div>
               <div>
                 <label className="block text-xs font-semibold mb-1">
-                  Default Points for New Quiz Blocks
+                  Default Quiz Points
                 </label>
                 <input
                   type="number"
                   min={0}
                   max={1000}
+                  disabled={!canEditCohort}
                   value={defaultBlockPoints}
                   onChange={(e) => setDefaultBlockPoints(Number(e.target.value) || 0)}
                   className={inputCls}
                 />
               </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">
+                  Streak Bonus (2+ correct)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  disabled={!canEditCohort || !enableStreaks}
+                  value={streakBonusPoints}
+                  onChange={(e) => setStreakBonusPoints(Number(e.target.value) || 0)}
+                  className={inputCls}
+                />
+              </div>
             </div>
-          </section>
 
-          {/* Leaderboard Controls */}
-          <section className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-              Leaderboard Controls
-            </h3>
-            <label className="flex items-start gap-2.5 text-sm cursor-pointer">
-              <input
-                type="checkbox"
-                checked={showLeaderboardToStudents}
-                onChange={(e) => setShowLeaderboardToStudents(e.target.checked)}
-                className="mt-1 h-4 w-4 accent-[#F59E0B]"
-              />
-              <span>
-                <strong>Show leaderboard to students</strong>
-                <span className="block text-xs text-[var(--text-secondary)]">
-                  Students can open Overall &amp; Lecture leaderboards from their classroom bar.
+            <div className="space-y-2 pt-1">
+              <label className="flex items-start gap-2.5 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canEditCohort}
+                  checked={enableStreaks}
+                  onChange={(e) => setEnableStreaks(e.target.checked)}
+                  className="mt-1 h-4 w-4 accent-[#F59E0B]"
+                />
+                <span>
+                  <strong>Enable Hot Streaks (🔥) &amp; Bonus Points</strong>
                 </span>
-              </span>
-            </label>
-            <label className="flex items-start gap-2.5 text-sm cursor-pointer">
-              <input
-                type="checkbox"
-                checked={allowAnonymousLeaderboard}
-                onChange={(e) => setAllowAnonymousLeaderboard(e.target.checked)}
-                className="mt-1 h-4 w-4 accent-[#F59E0B]"
-              />
-              <span>
-                <strong>Hide other students&apos; names/roll numbers from students</strong>
-                <span className="block text-xs text-[var(--text-secondary)]">
-                  Students see only their own name and ranked placeholders; admins always see full names, roll numbers &amp; emails.
+              </label>
+
+              <label className="flex items-start gap-2.5 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canEditCohort}
+                  checked={showLeaderboardToStudents}
+                  onChange={(e) => setShowLeaderboardToStudents(e.target.checked)}
+                  className="mt-1 h-4 w-4 accent-[#F59E0B]"
+                />
+                <span>
+                  <strong>Show Leaderboards to Students</strong>
                 </span>
-              </span>
-            </label>
+              </label>
+
+              <label className="flex items-start gap-2.5 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canEditCohort}
+                  checked={showCourseAndOverallLeaderboard}
+                  onChange={(e) => setShowCourseAndOverallLeaderboard(e.target.checked)}
+                  className="mt-1 h-4 w-4 accent-[#F59E0B]"
+                />
+                <span>
+                  <strong>Include Course + Overall Cohort Leaderboard Tabs</strong>
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canEditCohort}
+                  checked={allowAnonymousLeaderboard}
+                  onChange={(e) => setAllowAnonymousLeaderboard(e.target.checked)}
+                  className="mt-1 h-4 w-4 accent-[#F59E0B]"
+                />
+                <span>
+                  <strong>Anonymous Peer Names on Student Leaderboard</strong>
+                </span>
+              </label>
+            </div>
           </section>
 
           {/* Dynamic Library Tabs */}
-          <section className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-              Library Sub-Tabs
-            </h3>
-            <div className="flex flex-wrap gap-2">
-              {libraryTabs.map((tab, idx) => (
-                <span
-                  key={`${tab}-${idx}`}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3 py-1 text-xs font-semibold"
+          {canEditCohort && (
+            <section className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                Library Sub-Tabs
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                {libraryTabs.map((tab, idx) => (
+                  <span
+                    key={`${tab}-${idx}`}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3 py-1 text-xs font-semibold"
+                  >
+                    <span>{tab}</span>
+                    {libraryTabs.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLibraryTabs((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="text-rose-600 hover:opacity-80 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={newTab}
+                  onChange={(e) => setNewTab(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddTab();
+                    }
+                  }}
+                  placeholder="Add new library tab (e.g. Lab Sims)"
+                  className={inputCls}
+                />
+                <button
+                  type="button"
+                  onClick={handleAddTab}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-4 text-xs font-bold hover:border-[#F59E0B] cursor-pointer"
                 >
-                  <span>{tab}</span>
-                  {libraryTabs.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setLibraryTabs((prev) => prev.filter((_, i) => i !== idx))
-                      }
-                      className="text-rose-600 hover:opacity-80 cursor-pointer"
-                      aria-label={`Remove ${tab}`}
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </span>
-              ))}
-            </div>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={newTab}
-                onChange={(e) => setNewTab(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleAddTab();
-                  }
-                }}
-                placeholder="Add new library tab (e.g. Lab Sims)"
-                className={inputCls}
-              />
-              <button
-                type="button"
-                onClick={handleAddTab}
-                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-4 text-xs font-bold hover:border-[#F59E0B] cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add
-              </button>
-            </div>
-          </section>
+                  <Plus className="h-3.5 w-3.5" />
+                  Add
+                </button>
+              </div>
+            </section>
+          )}
 
-          {/* Lectures Rename / Delete */}
+          {/* Owned Lectures Rename / Delete */}
           <section className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-              Manage Lectures ({lectures.length})
+              Manage Your Lectures ({ownedLectures.length})
             </h3>
-            {lectures.length === 0 ? (
-              <p className="text-xs text-[var(--text-secondary)]">No lectures yet.</p>
+            {ownedLectures.length === 0 ? (
+              <p className="text-xs text-[var(--text-secondary)]">
+                No lectures owned by you in this classroom yet.
+              </p>
             ) : (
               <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] overflow-hidden">
-                {lectures.map((lec) => (
+                {ownedLectures.map((lec) => (
                   <div
                     key={lec.id}
                     className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-[var(--surface)]"
@@ -441,7 +563,6 @@ export function AdminClassroomSettingsModal({
                             type="button"
                             onClick={() => void handleDeleteLecture(lec.id, lec.title)}
                             className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
-                            title="Delete lecture"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -478,14 +599,16 @@ export function AdminClassroomSettingsModal({
               >
                 Close
               </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--primary-btn)] px-5 py-2 text-xs font-bold text-[var(--primary-btn-text)] disabled:opacity-50 cursor-pointer"
-              >
-                <Save className="h-3.5 w-3.5" />
-                {saving ? 'Saving...' : 'Save Settings'}
-              </button>
+              {canEditCohort && (
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--primary-btn)] px-5 py-2 text-xs font-bold text-[var(--primary-btn-text)] disabled:opacity-50 cursor-pointer"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {saving ? 'Saving...' : 'Save Settings'}
+                </button>
+              )}
             </div>
           </div>
         </form>

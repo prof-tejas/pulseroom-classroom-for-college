@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation';
-import { getCurrentUserWithProfile, needsOnboarding } from '@/lib/auth';
+import { getCurrentUserWithProfile, isStaffRole, needsOnboarding } from '@/lib/auth';
+import { getPublicAppSettings } from '@/lib/settings';
 import { OnboardingForm } from '@/components/OnboardingForm';
 
 export const dynamic = 'force-dynamic';
@@ -11,14 +12,18 @@ export default async function OnboardingPage() {
   }
 
   if (!needsOnboarding(auth.profile)) {
-    redirect(auth.profile?.role === 'admin' ? '/admin' : '/');
+    redirect(isStaffRole(auth.profile?.role) ? '/admin' : '/');
   }
+
+  const settings = await getPublicAppSettings();
 
   return (
     <OnboardingForm
       email={auth.user.email ?? ''}
       initialName={auth.profile?.full_name ?? ''}
       initialRollNumber={auth.profile?.roll_number ?? ''}
+      initialStream={auth.profile?.background_stream ?? ''}
+      streamOptions={settings.defaultNepStreams}
     />
   );
 }

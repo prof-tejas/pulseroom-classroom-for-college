@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getCurrentUserWithProfile } from '@/lib/auth';
+import { requireStaff } from '@/lib/permissions';
 import { createAdminSupabaseClient, isServiceRoleConfigured } from '@/lib/supabase/admin';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import {
@@ -7,6 +7,7 @@ import {
   DEMO_EFW_CLASSROOM,
   DEMO_EFW_LIBRARY,
 } from '@/lib/demo-efw';
+import { normalizeClassroomSettings } from '@/lib/settings';
 import { normalizeAnswerText } from '@/lib/word-cloud';
 
 function randomCode(): string {
@@ -28,9 +29,12 @@ const DEMO_WORD_CLOUD_RESPONSES = [
 ];
 
 export async function POST() {
-  const auth = await getCurrentUserWithProfile();
-  if (!auth || auth.profile?.role !== 'admin') {
-    return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+  const auth = await requireStaff();
+  if (!auth) {
+    return NextResponse.json(
+      { error: 'Faculty or admin access required' },
+      { status: 403 }
+    );
   }
 
   const hasServiceRole = isServiceRoleConfigured();
@@ -54,6 +58,7 @@ export async function POST() {
       description: DEMO_EFW_CLASSROOM.description,
       join_code: joinCode,
       admin_id: auth.user.id,
+      settings_json: normalizeClassroomSettings({ isOpenNep: true }),
     })
     .select('*')
     .single();
@@ -65,11 +70,27 @@ export async function POST() {
     );
   }
 
+  // 1b. Create default Course owned by this faculty
+  const { data: course } = await db
+    .from('courses')
+    .insert({
+      classroom_id: classroom.id,
+      faculty_id: auth.user.id,
+      title: 'EFW (Core Track)',
+      course_code: 'EFW-201',
+      description: 'Electromagnetic Field & Waves interactive course',
+      order_index: 0,
+    })
+    .select('id')
+    .single();
+
   // 2. Create Lecture
-  const { data: lecture, error: lErr } = await db
+  let { data: lecture, error: lErr } = await db
     .from('lectures')
     .insert({
       classroom_id: classroom.id,
+      course_id: course?.id ?? null,
+      owner_id: auth.user.id,
       title: DEMO_EFW_CLASSROOM.lectureTitle,
       is_live: true,
       reveal_step: 1,
@@ -78,6 +99,21 @@ export async function POST() {
     })
     .select('*')
     .single();
+
+  if (lErr && /course_id|owner_id/i.test(lErr.message)) {
+    ({ data: lecture, error: lErr } = await db
+      .from('lectures')
+      .insert({
+        classroom_id: classroom.id,
+        title: DEMO_EFW_CLASSROOM.lectureTitle,
+        is_live: true,
+        reveal_step: 1,
+        reveal_answer: false,
+        order_index: 0,
+      })
+      .select('*')
+      .single());
+  }
 
   if (lErr || !lecture) {
     return NextResponse.json(
@@ -122,6 +158,8 @@ export async function POST() {
   await db.from('library_items').insert(
     DEMO_EFW_LIBRARY.map((item, idx) => ({
       classroom_id: classroom.id,
+      course_id: course?.id ?? null,
+      owner_id: auth.user.id,
       tab_name: item.tab_name,
       category_tag: item.category_tag,
       title: item.title,
@@ -131,13 +169,14 @@ export async function POST() {
     }))
   );
 
-  // 5. Optional: Create / reuse lightweight demo student profiles so NAT Word Cloud & Analytics are ready immediately
+  // 5. Optional demo students
   if (hasServiceRole) {
     try {
       const adminDb = createAdminSupabaseClient();
       const natBlock = (insertedBlocks ?? []).find((b) => b.type === 'nat');
       const scqBlock = (insertedBlocks ?? []).find((b) => b.type === 'scq');
 
+      const streams = ['Engineering / Tech', 'Science', 'Commerce / Mgmt', 'Arts / Humanities'];
       const demoIds: string[] = [];
       for (let i = 1; i <= DEMO_WORD_CLOUD_RESPONSES.length; i += 1) {
         const email = `efw.demo.${String(i).padStart(2, '0')}@pulseroom.example`;
@@ -161,6 +200,7 @@ export async function POST() {
               email,
               full_name: `Demo Student ${i}`,
               roll_number: `24EE${String(100 + i)}`,
+              background_stream: streams[i % streams.length],
               role: 'student',
             });
           }
@@ -195,7 +235,7 @@ export async function POST() {
                 points_awarded: isCorrect ? natBlock.points : 0,
               };
             }),
-            { onConflict: 'block_id,user_id' }
+            { onConflict: 'block_id,user_id,round_number' }
           );
         }
 
@@ -215,12 +255,12 @@ export async function POST() {
                 points_awarded: isCorrect ? scqBlock.points : 0,
               };
             }),
-            { onConflict: 'block_id,user_id' }
+            { onConflict: 'block_id,user_id,round_number' }
           );
         }
       }
     } catch {
-      // Gracefully continue even if auth.admin.createUser is disabled
+      // Gracefully continue
     }
   }
 

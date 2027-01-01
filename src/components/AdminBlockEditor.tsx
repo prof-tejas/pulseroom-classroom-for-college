@@ -1,18 +1,26 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Plus, Save, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
+import { compressImageBlobToDataUrl } from '@/lib/deck-importer';
 import type {
   BlockType,
+  BulletAnimationType,
   ContentBlockData,
   DragDropBlockData,
   EmbedBlockData,
+  EmbedStep,
   FillBlankBlockData,
+  HotspotBlockData,
+  JargonTerm,
   LectureBlock,
   McqBlockData,
   NatBlockData,
   PollBlockData,
+  PresentationMetadata,
   ScqBlockData,
+  SliderBlockData,
+  SlideTransitionType,
   TrueFalseBlockData,
 } from '@/types/database';
 
@@ -33,6 +41,7 @@ export function AdminBlockEditor({ block, onSave }: AdminBlockEditorProps) {
   const [content, setContent] = useState<Record<string, unknown>>(
     (block.content_json ?? {}) as Record<string, unknown>
   );
+  const [showFlowConfig, setShowFlowConfig] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -59,6 +68,9 @@ export function AdminBlockEditor({ block, onSave }: AdminBlockEditorProps) {
     'w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#F59E0B]';
   const labelCls =
     'block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-1';
+
+  const meta = content as unknown as PresentationMetadata;
+  const jargonTerms = meta.jargonTerms ?? [];
 
   return (
     <form
@@ -116,6 +128,34 @@ export function AdminBlockEditor({ block, onSave }: AdminBlockEditorProps) {
           <div className="space-y-4">
             <div>
               <label className={labelCls}>
+                Slide Image (optional — from PPTX/Image deck or upload)
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    const url = await compressImageBlobToDataUrl(f, 1280, 0.82);
+                    updateField('imageDataUrl', url);
+                  }}
+                  className="text-xs"
+                />
+                {d.imageDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => updateField('imageDataUrl', undefined)}
+                    className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-xs text-rose-600 cursor-pointer"
+                  >
+                    Remove Slide Image
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <label className={labelCls}>
                 Slide Content (Markdown + KaTeX `$...$` / `$$...$$` + GFM Tables)
               </label>
               <textarea
@@ -129,7 +169,7 @@ export function AdminBlockEditor({ block, onSave }: AdminBlockEditorProps) {
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <label className={labelCls}>
-                  Step-by-Step Reveal Bullets (revealed via &quot;Next Content&quot;)
+                  Step-by-Step Reveal Bullets (revealed via Next / Clicker)
                 </label>
                 <button
                   type="button"
@@ -256,10 +296,7 @@ export function AdminBlockEditor({ block, onSave }: AdminBlockEditorProps) {
                   />
                   <button
                     type="button"
-                    onClick={() => {
-                      const next = options.filter((_, i) => i !== idx);
-                      updateField('options', next);
-                    }}
+                    onClick={() => updateField('options', options.filter((_, i) => i !== idx))}
                     className="rounded-xl border border-[var(--border-subtle)] p-2 text-rose-600 cursor-pointer"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -794,6 +831,7 @@ export function AdminBlockEditor({ block, onSave }: AdminBlockEditorProps) {
       {/* EMBED */}
       {block.type === 'embed' && (() => {
         const d = content as unknown as EmbedBlockData;
+        const embedSteps = d.embedSteps ?? [];
         return (
           <div className="space-y-4">
             <div>
@@ -846,7 +884,7 @@ export function AdminBlockEditor({ block, onSave }: AdminBlockEditorProps) {
             ) : (
               <div>
                 <label className={labelCls}>
-                  Interactive HTML / Three.js Source (runs inside sandbox=&quot;allow-scripts&quot;)
+                  Interactive HTML / Three.js Source (listens for window message type: pulseroom-step)
                 </label>
                 <textarea
                   rows={10}
@@ -856,9 +894,397 @@ export function AdminBlockEditor({ block, onSave }: AdminBlockEditorProps) {
                 />
               </div>
             )}
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className={labelCls}>
+                  Synced 3D / Sim Step Cues (sent via postMessage on Next Step)
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateField('embedSteps', [
+                      ...embedSteps,
+                      { label: `Step ${embedSteps.length + 1}`, command: 'next' },
+                    ] as EmbedStep[])
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Sim Step
+                </button>
+              </div>
+              {embedSteps.map((s, idx) => (
+                <div key={idx} className="grid gap-2 sm:grid-cols-11 items-center">
+                  <input
+                    type="text"
+                    value={s.label}
+                    onChange={(e) => {
+                      const next = [...embedSteps];
+                      next[idx] = { ...s, label: e.target.value };
+                      updateField('embedSteps', next);
+                    }}
+                    placeholder="Step label (e.g. Toggle vectors)"
+                    className={`${inputCls} sm:col-span-6`}
+                  />
+                  <input
+                    type="text"
+                    value={s.command}
+                    onChange={(e) => {
+                      const next = [...embedSteps];
+                      next[idx] = { ...s, command: e.target.value };
+                      updateField('embedSteps', next);
+                    }}
+                    placeholder="Command string"
+                    className={`${inputCls} sm:col-span-4 font-mono text-xs`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateField(
+                        'embedSteps',
+                        embedSteps.filter((_, i) => i !== idx)
+                      )
+                    }
+                    className="rounded-xl border border-[var(--border-subtle)] p-2 text-rose-600 flex justify-center cursor-pointer"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         );
       })()}
+
+      {/* HOTSPOT */}
+      {block.type === 'hotspot' && (() => {
+        const d = content as unknown as HotspotBlockData;
+        return (
+          <div className="space-y-4">
+            <div>
+              <label className={labelCls}>Question Prompt</label>
+              <textarea
+                rows={2}
+                value={d.prompt ?? ''}
+                onChange={(e) => updateField('prompt', e.target.value)}
+                className={inputCls}
+              />
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className={labelCls}>Upload Diagram Image or Paste URL</label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    const dataUrl = await compressImageBlobToDataUrl(f, 1200, 0.84);
+                    updateField('imageUrl', dataUrl);
+                  }}
+                  className="text-xs mb-2 block"
+                />
+                <input
+                  type="text"
+                  value={d.imageUrl ?? ''}
+                  onChange={(e) => updateField('imageUrl', e.target.value)}
+                  placeholder="https://... or upload image above"
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>Tolerance Radius (% of image width)</label>
+                <input
+                  type="number"
+                  min={3}
+                  max={40}
+                  value={d.toleranceRadius ?? 12}
+                  onChange={(e) =>
+                    updateField('toleranceRadius', Number(e.target.value) || 12)
+                  }
+                  className={inputCls}
+                />
+                <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                  Target: ({Math.round(d.targetX ?? 50)}%, {Math.round(d.targetY ?? 50)}%) — click image below to set!
+                </p>
+              </div>
+            </div>
+
+            {d.imageUrl && (
+              <div
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const x = Math.round(((e.clientX - rect.left) / rect.width) * 1000) / 10;
+                  const y = Math.round(((e.clientY - rect.top) / rect.height) * 1000) / 10;
+                  setContent((prev) => ({ ...prev, targetX: x, targetY: y }));
+                }}
+                className="relative rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] overflow-hidden cursor-crosshair"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={d.imageUrl}
+                  alt="Target preview"
+                  draggable={false}
+                  className="w-full max-h-72 object-contain mx-auto block"
+                />
+                {typeof d.targetX === 'number' && typeof d.targetY === 'number' && (
+                  <div
+                    className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-emerald-500 bg-emerald-500/25 pointer-events-none"
+                    style={{
+                      left: `${d.targetX}%`,
+                      top: `${d.targetY}%`,
+                      width: `${(d.toleranceRadius ?? 12) * 2}%`,
+                      aspectRatio: '1 / 1',
+                    }}
+                  />
+                )}
+              </div>
+            )}
+
+            <div>
+              <label className={labelCls}>Explanation</label>
+              <textarea
+                rows={2}
+                value={d.explanation ?? ''}
+                onChange={(e) => updateField('explanation', e.target.value)}
+                className={inputCls}
+              />
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* SLIDER */}
+      {block.type === 'slider' && (() => {
+        const d = content as unknown as SliderBlockData;
+        return (
+          <div className="space-y-4">
+            <div>
+              <label className={labelCls}>Estimation Question Prompt</label>
+              <textarea
+                rows={2}
+                value={d.prompt ?? ''}
+                onChange={(e) => updateField('prompt', e.target.value)}
+                className={inputCls}
+              />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <label className={labelCls}>Min Value</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={d.min ?? 0}
+                  onChange={(e) => updateField('min', Number(e.target.value))}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>Max Value</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={d.max ?? 100}
+                  onChange={(e) => updateField('max', Number(e.target.value))}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>Step &amp; Unit</label>
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    step="any"
+                    value={d.step ?? 1}
+                    onChange={(e) => updateField('step', Number(e.target.value) || 1)}
+                    className={inputCls}
+                  />
+                  <input
+                    type="text"
+                    value={d.unit ?? ''}
+                    onChange={(e) => updateField('unit', e.target.value)}
+                    placeholder="Hz / %"
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className={labelCls}>Target Value</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={d.targetValue ?? 50}
+                  onChange={(e) => updateField('targetValue', Number(e.target.value))}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>Tolerance (±)</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={d.tolerance ?? 5}
+                  onChange={(e) => updateField('tolerance', Number(e.target.value))}
+                  className={inputCls}
+                />
+              </div>
+            </div>
+            <div>
+              <label className={labelCls}>Explanation</label>
+              <textarea
+                rows={2}
+                value={d.explanation ?? ''}
+                onChange={(e) => updateField('explanation', e.target.value)}
+                className={inputCls}
+              />
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* PRESENTATION ANIMATION, NOTES & NEP MULTIDISCIPLINARY LAYERS */}
+      <div className="border-t border-[var(--border-subtle)] pt-4 space-y-3">
+        <button
+          type="button"
+          onClick={() => setShowFlowConfig((s) => !s)}
+          className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-[#FACC15] cursor-pointer"
+        >
+          {showFlowConfig ? (
+            <ChevronDown className="h-4 w-4" />
+          ) : (
+            <ChevronRight className="h-4 w-4" />
+          )}
+          <Sparkles className="h-3.5 w-3.5" />
+          Presentation Animations, Speaker Notes &amp; NEP Scaffolding
+        </button>
+
+        {showFlowConfig && (
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] p-4 space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className={labelCls}>Slide Transition Effect</label>
+                <select
+                  value={meta.transition ?? 'slide'}
+                  onChange={(e) =>
+                    updateField('transition', e.target.value as SlideTransitionType)
+                  }
+                  className={inputCls}
+                >
+                  <option value="slide">Smooth Glide (Default)</option>
+                  <option value="zoom">Zoom-In Focus</option>
+                  <option value="morph">Equation / Concept Morph</option>
+                  <option value="fade">Clean Dissolve</option>
+                </select>
+              </div>
+              <div>
+                <label className={labelCls}>Bullet / Step Spotlight</label>
+                <select
+                  value={meta.bulletAnimation ?? 'spotlight'}
+                  onChange={(e) =>
+                    updateField(
+                      'bulletAnimation',
+                      e.target.value as BulletAnimationType
+                    )
+                  }
+                  className={inputCls}
+                >
+                  <option value="spotlight">Spotlight Focus (Dim earlier points)</option>
+                  <option value="fade_up">Keep All Steps Crisp</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className={labelCls}>
+                Private Speaker Notes (visible only in Edit &amp; Phone Clicker Remote)
+              </label>
+              <textarea
+                rows={2}
+                value={meta.speakerNotes ?? ''}
+                onChange={(e) => updateField('speakerNotes', e.target.value)}
+                placeholder="Reminder to give Commerce analogy before equation..."
+                className={inputCls}
+              />
+            </div>
+
+            <div>
+              <label className={labelCls}>
+                NEP Plain-English Analogy (shown ONLY on student phones under Intuition 🌱 tab)
+              </label>
+              <textarea
+                rows={2}
+                value={meta.intuitionMarkdown ?? ''}
+                onChange={(e) => updateField('intuitionMarkdown', e.target.value)}
+                placeholder="Explain this concept in everyday terms for students from Arts/Commerce/Bio..."
+                className={inputCls}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className={labelCls}>
+                  NEP Tap-to-Decode Jargon Chips (shown on student mobile)
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateField('jargonTerms', [
+                      ...jargonTerms,
+                      { term: 'Term', plain: 'Plain-English meaning' },
+                    ] as JargonTerm[])
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Term
+                </button>
+              </div>
+              {jargonTerms.map((jt, idx) => (
+                <div key={idx} className="grid gap-2 sm:grid-cols-11 items-center">
+                  <input
+                    type="text"
+                    value={jt.term}
+                    onChange={(e) => {
+                      const next = [...jargonTerms];
+                      next[idx] = { ...jt, term: e.target.value };
+                      updateField('jargonTerms', next);
+                    }}
+                    placeholder="Technical term"
+                    className={`${inputCls} sm:col-span-4`}
+                  />
+                  <input
+                    type="text"
+                    value={jt.plain}
+                    onChange={(e) => {
+                      const next = [...jargonTerms];
+                      next[idx] = { ...jt, plain: e.target.value };
+                      updateField('jargonTerms', next);
+                    }}
+                    placeholder="1-sentence intuitive definition"
+                    className={`${inputCls} sm:col-span-6`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateField(
+                        'jargonTerms',
+                        jargonTerms.filter((_, i) => i !== idx)
+                      )
+                    }
+                    className="rounded-xl border border-[var(--border-subtle)] p-2 text-rose-600 flex justify-center cursor-pointer"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
     </form>
   );
 }

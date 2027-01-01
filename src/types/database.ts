@@ -1,4 +1,9 @@
-export type UserRole = 'student' | 'admin';
+export type UserRole = 'student' | 'faculty' | 'admin';
+
+export type SlideTransitionType = 'fade' | 'slide' | 'zoom' | 'morph';
+export type BulletAnimationType = 'spotlight' | 'fade_up' | 'none';
+export type LiveConcurrencyMode = 'single' | 'parallel';
+export type LectureVisibility = 'faculty_readonly' | 'private';
 
 export type BlockType =
   | 'content'
@@ -9,7 +14,9 @@ export type BlockType =
   | 'drag_drop'
   | 'fill_blank'
   | 'poll'
-  | 'embed';
+  | 'embed'
+  | 'hotspot'
+  | 'slider';
 
 export type LibraryItemType =
   | 'accordion'
@@ -23,7 +30,19 @@ export interface Profile {
   email: string;
   full_name: string;
   roll_number: string;
+  background_stream?: string;
   role: UserRole;
+  created_at: string;
+}
+
+export interface FacultyInvite {
+  id: string;
+  code: string;
+  target_role: 'faculty' | 'admin';
+  created_by: string | null;
+  max_uses: number;
+  uses_count: number;
+  expires_at: string | null;
   created_at: string;
 }
 
@@ -34,6 +53,12 @@ export interface ClassroomSettings {
   showLeaderboardToStudents?: boolean;
   allowAnonymousLeaderboard?: boolean;
   announcementBanner?: string;
+  isOpenNep?: boolean;
+  liveConcurrencyMode?: LiveConcurrencyMode;
+  enableStreaks?: boolean;
+  streakBonusPoints?: number;
+  showCourseAndOverallLeaderboard?: boolean;
+  nepStreams?: string[];
 }
 
 export interface AppSettings {
@@ -45,6 +70,8 @@ export interface AppSettings {
   defaultTimerPresets: number[];
   privacyPolicyMarkdown: string;
   termsMarkdown: string;
+  allowedFacultyDomains?: string[];
+  defaultNepStreams?: string[];
 }
 
 export interface Classroom {
@@ -56,6 +83,18 @@ export interface Classroom {
   active_lecture_id: string | null;
   settings_json?: ClassroomSettings;
   created_at: string;
+}
+
+export interface Course {
+  id: string;
+  classroom_id: string;
+  faculty_id: string | null;
+  title: string;
+  course_code: string;
+  description: string;
+  order_index: number;
+  created_at: string;
+  faculty_profile?: Pick<Profile, 'id' | 'full_name' | 'email'> | null;
 }
 
 export interface ClassroomMember {
@@ -70,8 +109,13 @@ export interface ClassroomMember {
 export interface Lecture {
   id: string;
   classroom_id: string;
+  course_id?: string | null;
+  owner_id?: string | null;
   title: string;
+  visibility?: LectureVisibility;
   is_live: boolean;
+  active_round?: number;
+  forked_from_id?: string | null;
   current_block_id: string | null;
   reveal_step: number;
   reveal_answer: boolean;
@@ -81,7 +125,22 @@ export interface Lecture {
   created_at: string;
 }
 
-export interface ContentBlockData {
+export interface JargonTerm {
+  term: string;
+  plain: string;
+}
+
+export interface PresentationMetadata {
+  transition?: SlideTransitionType;
+  bulletAnimation?: BulletAnimationType;
+  intuitionMarkdown?: string;
+  jargonTerms?: JargonTerm[];
+  speakerNotes?: string;
+  imageDataUrl?: string;
+  imageCaption?: string;
+}
+
+export interface ContentBlockData extends PresentationMetadata {
   markdown: string;
   revealBullets?: string[];
   calloutTitle?: string;
@@ -89,27 +148,27 @@ export interface ContentBlockData {
   calloutTone?: 'info' | 'warning' | 'tip';
 }
 
-export interface ScqBlockData {
+export interface ScqBlockData extends PresentationMetadata {
   prompt: string;
   options: string[];
   correctIndex?: number;
   explanation?: string;
 }
 
-export interface McqBlockData {
+export interface McqBlockData extends PresentationMetadata {
   prompt: string;
   options: string[];
   correctIndices?: number[];
   explanation?: string;
 }
 
-export interface TrueFalseBlockData {
+export interface TrueFalseBlockData extends PresentationMetadata {
   prompt: string;
   correctBoolean?: boolean;
   explanation?: string;
 }
 
-export interface NatBlockData {
+export interface NatBlockData extends PresentationMetadata {
   prompt: string;
   mode: 'text' | 'numeric';
   acceptedAnswers?: string[];
@@ -125,18 +184,17 @@ export interface DragDropPair {
   right: string;
 }
 
-export interface DragDropBlockData {
+export interface DragDropBlockData extends PresentationMetadata {
   prompt: string;
   variant: 'match_pairs' | 'order_steps';
   pairs?: DragDropPair[];
-  // Student receives shuffled right-side labels when unrevealed; correct mapping stays server-side
   shuffledRights?: string[];
   steps?: string[];
   shuffledSteps?: string[];
   explanation?: string;
 }
 
-export interface FillBlankBlockData {
+export interface FillBlankBlockData extends PresentationMetadata {
   prompt: string;
   /** Sentence using {{blank}} placeholders */
   template: string;
@@ -145,18 +203,44 @@ export interface FillBlankBlockData {
   explanation?: string;
 }
 
-export interface PollBlockData {
+export interface PollBlockData extends PresentationMetadata {
   prompt: string;
   options: string[];
   allowMultiple?: boolean;
 }
 
-export interface EmbedBlockData {
+export interface EmbedStep {
+  label: string;
+  command: string;
+}
+
+export interface EmbedBlockData extends PresentationMetadata {
   description?: string;
   mode: 'html' | 'url';
   html?: string;
   url?: string;
   height?: number;
+  embedSteps?: EmbedStep[];
+}
+
+export interface HotspotBlockData extends PresentationMetadata {
+  prompt: string;
+  imageUrl: string;
+  targetX?: number;
+  targetY?: number;
+  toleranceRadius?: number;
+  explanation?: string;
+}
+
+export interface SliderBlockData extends PresentationMetadata {
+  prompt: string;
+  min: number;
+  max: number;
+  step: number;
+  unit?: string;
+  targetValue?: number;
+  tolerance?: number;
+  explanation?: string;
 }
 
 export type BlockContentJson =
@@ -169,6 +253,8 @@ export type BlockContentJson =
   | FillBlankBlockData
   | PollBlockData
   | EmbedBlockData
+  | HotspotBlockData
+  | SliderBlockData
   | Record<string, unknown>;
 
 export interface LectureBlock {
@@ -189,7 +275,9 @@ export type AnswerJson =
   | { text: string }
   | { matches: Record<string, string> }
   | { order: string[] }
-  | { blanks: string[] };
+  | { blanks: string[] }
+  | { xPct: number; yPct: number }
+  | { sliderValue: number };
 
 export interface StudentResponse {
   id: string;
@@ -197,6 +285,7 @@ export interface StudentResponse {
   lecture_id: string;
   block_id: string;
   user_id: string;
+  round_number?: number;
   answer_json: AnswerJson;
   normalized_text: string | null;
   is_correct: boolean | null;
@@ -242,6 +331,8 @@ export type LibraryContentJson =
 export interface LibraryItem {
   id: string;
   classroom_id: string;
+  course_id?: string | null;
+  owner_id?: string | null;
   tab_name: string;
   category_tag: string;
   title: string;
@@ -281,12 +372,16 @@ export interface LeaderboardRow {
   userId: string;
   fullName: string;
   rollNumber: string;
+  backgroundStream?: string;
   email?: string;
   isBlocked?: boolean;
   totalPoints: number;
+  coursePoints?: number;
   lecturePoints: number;
   lecturesAttended: number;
+  courseLecturesAttended?: number;
   attendedCurrentLecture: boolean;
   currentLectureAnswered: number;
+  currentStreak?: number;
   isCurrentUser?: boolean;
 }

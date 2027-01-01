@@ -1,12 +1,15 @@
 -- =============================================================================
--- Live Interactive Classroom Presentation Web App — Supabase PostgreSQL Schema
+-- Live Interactive Classroom Presentation Web App (PulseRoom v2) — Schema
 -- =============================================================================
--- Run this entire script in the Supabase SQL Editor (or via Supabase Migration).
--- It creates all tables, indexes, private RLS helper functions, triggers,
--- strict Row-Level Security policies, and enables Supabase Realtime replication.
+-- Includes:
+--   - Multi-Faculty Cohort Classrooms & Course Ownership (Option B)
+--   - Open NEP Multidisciplinary Access & Student Background Streams
+--   - Faculty Invite Codes (100% dynamic UI permission management)
+--   - Tactile Question Types ('hotspot', 'slider') & Think-Pair-Share Rounds
+--   - Attendance, Dual-Scope Leaderboards (Lecture / Course / Cohort), Streaks
+--   - Full Row-Level Security & Supabase Realtime Replication
 -- =============================================================================
 
--- Extensions & private schema for internal RLS helper functions
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE SCHEMA IF NOT EXISTS private;
 
@@ -19,7 +22,19 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   email TEXT NOT NULL DEFAULT '',
   full_name TEXT NOT NULL DEFAULT '',
   roll_number TEXT NOT NULL DEFAULT '',
-  role TEXT NOT NULL DEFAULT 'student' CHECK (role IN ('student', 'admin')),
+  background_stream TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT 'student' CHECK (role IN ('student', 'faculty', 'admin')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.faculty_invites (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  code TEXT NOT NULL UNIQUE,
+  target_role TEXT NOT NULL DEFAULT 'faculty' CHECK (target_role IN ('faculty', 'admin')),
+  created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  max_uses INTEGER NOT NULL DEFAULT 25,
+  uses_count INTEGER NOT NULL DEFAULT 0,
+  expires_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -31,6 +46,17 @@ CREATE TABLE IF NOT EXISTS public.classrooms (
   admin_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
   active_lecture_id UUID,
   settings_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.courses (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  classroom_id UUID NOT NULL REFERENCES public.classrooms(id) ON DELETE CASCADE,
+  faculty_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  course_code TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  order_index INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -46,8 +72,13 @@ CREATE TABLE IF NOT EXISTS public.classroom_members (
 CREATE TABLE IF NOT EXISTS public.lectures (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   classroom_id UUID NOT NULL REFERENCES public.classrooms(id) ON DELETE CASCADE,
+  course_id UUID REFERENCES public.courses(id) ON DELETE SET NULL,
+  owner_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
   title TEXT NOT NULL,
+  visibility TEXT NOT NULL DEFAULT 'faculty_readonly' CHECK (visibility IN ('faculty_readonly', 'private')),
   is_live BOOLEAN NOT NULL DEFAULT false,
+  active_round INTEGER NOT NULL DEFAULT 1,
+  forked_from_id UUID REFERENCES public.lectures(id) ON DELETE SET NULL,
   current_block_id UUID,
   reveal_step INTEGER NOT NULL DEFAULT 0,
   reveal_answer BOOLEAN NOT NULL DEFAULT false,
@@ -70,7 +101,9 @@ CREATE TABLE IF NOT EXISTS public.lecture_blocks (
       'drag_drop',
       'fill_blank',
       'poll',
-      'embed'
+      'embed',
+      'hotspot',
+      'slider'
     )
   ),
   title TEXT NOT NULL,
@@ -80,7 +113,6 @@ CREATE TABLE IF NOT EXISTS public.lecture_blocks (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Add deferred foreign keys once both tables exist
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -110,17 +142,20 @@ CREATE TABLE IF NOT EXISTS public.student_responses (
   lecture_id UUID NOT NULL REFERENCES public.lectures(id) ON DELETE CASCADE,
   block_id UUID NOT NULL REFERENCES public.lecture_blocks(id) ON DELETE CASCADE,
   user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  round_number INTEGER NOT NULL DEFAULT 1,
   answer_json JSONB NOT NULL DEFAULT '{}'::jsonb,
   normalized_text TEXT,
   is_correct BOOLEAN,
   points_awarded INTEGER NOT NULL DEFAULT 0,
   submitted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE (block_id, user_id)
+  UNIQUE (block_id, user_id, round_number)
 );
 
 CREATE TABLE IF NOT EXISTS public.library_items (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   classroom_id UUID NOT NULL REFERENCES public.classrooms(id) ON DELETE CASCADE,
+  course_id UUID REFERENCES public.courses(id) ON DELETE SET NULL,
+  owner_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
   tab_name TEXT NOT NULL DEFAULT 'Cheat sheet',
   category_tag TEXT NOT NULL DEFAULT 'General',
   title TEXT NOT NULL,
@@ -172,22 +207,27 @@ CREATE TABLE IF NOT EXISTS public.student_checklist_progress (
 );
 
 -- -----------------------------------------------------------------------------
--- 2. INDEXES (including foreign key indexes for RLS & joins)
+-- 2. INDEXES
 -- -----------------------------------------------------------------------------
 
 CREATE INDEX IF NOT EXISTS idx_classrooms_join_code ON public.classrooms(join_code);
 CREATE INDEX IF NOT EXISTS idx_classrooms_admin_id ON public.classrooms(admin_id);
 CREATE INDEX IF NOT EXISTS idx_classrooms_active_lecture_id ON public.classrooms(active_lecture_id);
+CREATE INDEX IF NOT EXISTS idx_courses_classroom ON public.courses(classroom_id, order_index);
+CREATE INDEX IF NOT EXISTS idx_courses_faculty ON public.courses(faculty_id);
 CREATE INDEX IF NOT EXISTS idx_classroom_members_classroom ON public.classroom_members(classroom_id);
 CREATE INDEX IF NOT EXISTS idx_classroom_members_user ON public.classroom_members(user_id);
 CREATE INDEX IF NOT EXISTS idx_lectures_classroom ON public.lectures(classroom_id, order_index);
+CREATE INDEX IF NOT EXISTS idx_lectures_course ON public.lectures(course_id, order_index);
+CREATE INDEX IF NOT EXISTS idx_lectures_owner ON public.lectures(owner_id);
 CREATE INDEX IF NOT EXISTS idx_lectures_current_block_id ON public.lectures(current_block_id);
 CREATE INDEX IF NOT EXISTS idx_lecture_blocks_lecture ON public.lecture_blocks(lecture_id, order_index);
-CREATE INDEX IF NOT EXISTS idx_student_responses_block ON public.student_responses(block_id);
+CREATE INDEX IF NOT EXISTS idx_student_responses_block ON public.student_responses(block_id, round_number);
 CREATE INDEX IF NOT EXISTS idx_student_responses_lecture_id ON public.student_responses(lecture_id);
 CREATE INDEX IF NOT EXISTS idx_student_responses_user_id ON public.student_responses(user_id);
 CREATE INDEX IF NOT EXISTS idx_student_responses_classroom_user ON public.student_responses(classroom_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_library_items_classroom ON public.library_items(classroom_id, tab_name, order_index);
+CREATE INDEX IF NOT EXISTS idx_library_items_course ON public.library_items(course_id);
 CREATE INDEX IF NOT EXISTS idx_student_notes_lookup ON public.student_notes(classroom_id, lecture_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_student_notes_lecture_id ON public.student_notes(lecture_id);
 CREATE INDEX IF NOT EXISTS idx_student_notes_user_id ON public.student_notes(user_id);
@@ -200,7 +240,7 @@ CREATE INDEX IF NOT EXISTS idx_lecture_attendance_user ON public.lecture_attenda
 -- 3. HELPER FUNCTIONS & TRIGGERS
 -- -----------------------------------------------------------------------------
 
-CREATE OR REPLACE FUNCTION private.is_admin()
+CREATE OR REPLACE FUNCTION private.is_super_admin()
 RETURNS BOOLEAN
 LANGUAGE sql
 STABLE
@@ -213,6 +253,79 @@ AS $$
     WHERE id = (SELECT auth.uid())
       AND role = 'admin'
   );
+$$;
+
+CREATE OR REPLACE FUNCTION private.is_admin()
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT private.is_super_admin();
+$$;
+
+CREATE OR REPLACE FUNCTION private.is_staff()
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.profiles
+    WHERE id = (SELECT auth.uid())
+      AND role IN ('faculty', 'admin')
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION private.owns_course(p_course_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT private.is_super_admin()
+    OR EXISTS (
+      SELECT 1
+      FROM public.courses c
+      WHERE c.id = p_course_id
+        AND c.faculty_id = (SELECT auth.uid())
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION private.owns_lecture(p_lecture_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT private.is_super_admin()
+    OR EXISTS (
+      SELECT 1
+      FROM public.lectures l
+      LEFT JOIN public.courses c ON c.id = l.course_id
+      WHERE l.id = p_lecture_id
+        AND (
+          l.owner_id = (SELECT auth.uid())
+          OR c.faculty_id = (SELECT auth.uid())
+        )
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION private.owns_library_item(p_owner_id UUID, p_course_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT private.is_super_admin()
+    OR p_owner_id = (SELECT auth.uid())
+    OR (p_course_id IS NOT NULL AND private.owns_course(p_course_id));
 $$;
 
 CREATE OR REPLACE FUNCTION private.is_active_member(p_classroom_id UUID)
@@ -233,8 +346,18 @@ $$;
 
 REVOKE ALL ON SCHEMA private FROM PUBLIC;
 GRANT USAGE ON SCHEMA private TO authenticated;
+REVOKE ALL ON FUNCTION private.is_super_admin() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.is_super_admin() TO authenticated;
 REVOKE ALL ON FUNCTION private.is_admin() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION private.is_admin() TO authenticated;
+REVOKE ALL ON FUNCTION private.is_staff() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.is_staff() TO authenticated;
+REVOKE ALL ON FUNCTION private.owns_course(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.owns_course(UUID) TO authenticated;
+REVOKE ALL ON FUNCTION private.owns_lecture(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.owns_lecture(UUID) TO authenticated;
+REVOKE ALL ON FUNCTION private.owns_library_item(UUID, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.owns_library_item(UUID, UUID) TO authenticated;
 REVOKE ALL ON FUNCTION private.is_active_member(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION private.is_active_member(UUID) TO authenticated;
 
@@ -267,7 +390,7 @@ CREATE TRIGGER on_auth_user_created
   FOR EACH ROW
   EXECUTE FUNCTION public.handle_new_user();
 
--- Prevent authenticated users from escalating their own role via client queries
+-- Only Super Admins (or server/service_role) may change profiles.role
 CREATE OR REPLACE FUNCTION public.prevent_role_self_escalation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -277,7 +400,7 @@ AS $$
 BEGIN
   IF NEW.role IS DISTINCT FROM OLD.role THEN
     IF current_setting('request.jwt.claim.role', true) = 'authenticated'
-       AND NOT private.is_admin() THEN
+       AND NOT private.is_super_admin() THEN
       RAISE EXCEPTION 'Unauthorized role modification';
     END IF;
   END IF;
@@ -345,22 +468,82 @@ $$;
 REVOKE ALL ON FUNCTION public.join_classroom_by_code(TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.join_classroom_by_code(TEXT) TO authenticated;
 
--- Classroom leaderboard RPC (returns safe public rankings for students, full rows for admins)
+-- 1-tap enrollment helper for Open NEP Classrooms
+CREATE OR REPLACE FUNCTION public.join_open_nep_classroom(p_classroom_id UUID)
+RETURNS TABLE (classroom_id UUID, title TEXT, already_member BOOLEAN)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_user_id UUID := (SELECT auth.uid());
+  v_classroom RECORD;
+  v_existing RECORD;
+BEGIN
+  IF v_user_id IS NULL THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+
+  SELECT id, classrooms.title, COALESCE((settings_json->>'isOpenNep')::boolean, false) AS is_open
+  INTO v_classroom
+  FROM public.classrooms
+  WHERE id = p_classroom_id
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Classroom not found';
+  END IF;
+
+  IF NOT v_classroom.is_open AND NOT private.is_staff() THEN
+    RAISE EXCEPTION 'This classroom requires a Join Code';
+  END IF;
+
+  SELECT id, is_blocked
+  INTO v_existing
+  FROM public.classroom_members
+  WHERE classroom_members.classroom_id = v_classroom.id
+    AND classroom_members.user_id = v_user_id
+  LIMIT 1;
+
+  IF FOUND THEN
+    IF v_existing.is_blocked THEN
+      RAISE EXCEPTION 'You have been removed from this classroom';
+    END IF;
+    RETURN QUERY SELECT v_classroom.id, v_classroom.title, true;
+    RETURN;
+  END IF;
+
+  INSERT INTO public.classroom_members (classroom_id, user_id, is_blocked)
+  VALUES (v_classroom.id, v_user_id, false);
+
+  RETURN QUERY SELECT v_classroom.id, v_classroom.title, false;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.join_open_nep_classroom(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.join_open_nep_classroom(UUID) TO authenticated;
+
+-- Dual-Scope Classroom Leaderboard RPC (Lecture / Course / Overall Cohort + Streaks)
 CREATE OR REPLACE FUNCTION public.get_classroom_leaderboard(
   p_classroom_id UUID,
-  p_lecture_id UUID DEFAULT NULL
+  p_lecture_id UUID DEFAULT NULL,
+  p_course_id UUID DEFAULT NULL
 )
 RETURNS TABLE (
   user_id UUID,
   full_name TEXT,
   roll_number TEXT,
+  background_stream TEXT,
   email TEXT,
   is_blocked BOOLEAN,
   total_points INTEGER,
+  course_points INTEGER,
   lecture_points INTEGER,
   lectures_attended INTEGER,
+  course_lectures_attended INTEGER,
   attended_current_lecture BOOLEAN,
-  current_lecture_answered INTEGER
+  current_lecture_answered INTEGER,
+  current_streak INTEGER
 )
 LANGUAGE plpgsql
 STABLE
@@ -369,14 +552,14 @@ SET search_path = ''
 AS $$
 DECLARE
   v_user_id UUID := (SELECT auth.uid());
-  v_is_admin BOOLEAN := private.is_admin();
+  v_is_staff BOOLEAN := private.is_staff();
   v_show_to_students BOOLEAN := true;
 BEGIN
   IF v_user_id IS NULL THEN
     RAISE EXCEPTION 'Authentication required';
   END IF;
 
-  IF NOT v_is_admin THEN
+  IF NOT v_is_staff THEN
     IF NOT private.is_active_member(p_classroom_id) THEN
       RAISE EXCEPTION 'Not authorized to view this classroom leaderboard';
     END IF;
@@ -392,7 +575,13 @@ BEGIN
   END IF;
 
   RETURN QUERY
-  WITH attendance_union AS (
+  WITH course_lectures AS (
+    SELECT l.id
+    FROM public.lectures l
+    WHERE l.classroom_id = p_classroom_id
+      AND (p_course_id IS NULL OR l.course_id = p_course_id)
+  ),
+  attendance_union AS (
     SELECT la.user_id, la.lecture_id
     FROM public.lecture_attendance la
     WHERE la.classroom_id = p_classroom_id
@@ -405,6 +594,9 @@ BEGIN
     SELECT
       au.user_id,
       COUNT(DISTINCT au.lecture_id)::INTEGER AS lectures_attended,
+      COUNT(DISTINCT au.lecture_id) FILTER (
+        WHERE p_course_id IS NULL OR au.lecture_id IN (SELECT id FROM course_lectures)
+      )::INTEGER AS course_lectures_attended,
       BOOL_OR(p_lecture_id IS NOT NULL AND au.lecture_id = p_lecture_id) AS attended_current_lecture
     FROM attendance_union au
     GROUP BY au.user_id
@@ -413,41 +605,81 @@ BEGIN
     SELECT
       sr.user_id,
       COALESCE(SUM(sr.points_awarded), 0)::INTEGER AS total_points,
-      COALESCE(SUM(CASE WHEN p_lecture_id IS NOT NULL AND sr.lecture_id = p_lecture_id THEN sr.points_awarded ELSE 0 END), 0)::INTEGER AS lecture_points,
-      COALESCE(COUNT(*) FILTER (WHERE p_lecture_id IS NOT NULL AND sr.lecture_id = p_lecture_id), 0)::INTEGER AS current_lecture_answered
+      COALESCE(SUM(
+        CASE WHEN p_course_id IS NULL OR l.course_id = p_course_id THEN sr.points_awarded ELSE 0 END
+      ), 0)::INTEGER AS course_points,
+      COALESCE(SUM(
+        CASE WHEN p_lecture_id IS NOT NULL AND sr.lecture_id = p_lecture_id THEN sr.points_awarded ELSE 0 END
+      ), 0)::INTEGER AS lecture_points,
+      COALESCE(COUNT(DISTINCT sr.block_id) FILTER (
+        WHERE p_lecture_id IS NOT NULL AND sr.lecture_id = p_lecture_id
+      ), 0)::INTEGER AS current_lecture_answered
     FROM public.student_responses sr
+    LEFT JOIN public.lectures l ON l.id = sr.lecture_id
     WHERE sr.classroom_id = p_classroom_id
     GROUP BY sr.user_id
+  ),
+  graded_history AS (
+    SELECT
+      sr.user_id,
+      sr.is_correct,
+      ROW_NUMBER() OVER (PARTITION BY sr.user_id ORDER BY sr.submitted_at DESC) AS rn
+    FROM public.student_responses sr
+    WHERE sr.classroom_id = p_classroom_id
+      AND sr.is_correct IS NOT NULL
+  ),
+  first_wrong AS (
+    SELECT gh.user_id, MIN(gh.rn) AS wrong_rn
+    FROM graded_history gh
+    WHERE gh.is_correct = false
+    GROUP BY gh.user_id
+  ),
+  streak_counts AS (
+    SELECT
+      gh.user_id,
+      COUNT(*)::INTEGER AS current_streak
+    FROM graded_history gh
+    LEFT JOIN first_wrong fw ON fw.user_id = gh.user_id
+    WHERE gh.is_correct = true
+      AND (fw.wrong_rn IS NULL OR gh.rn < fw.wrong_rn)
+    GROUP BY gh.user_id
   )
   SELECT
     cm.user_id,
     COALESCE(p.full_name, '')::TEXT AS full_name,
     COALESCE(p.roll_number, '')::TEXT AS roll_number,
-    CASE WHEN v_is_admin THEN COALESCE(p.email, '')::TEXT ELSE ''::TEXT END AS email,
+    COALESCE(p.background_stream, '')::TEXT AS background_stream,
+    CASE WHEN v_is_staff THEN COALESCE(p.email, '')::TEXT ELSE ''::TEXT END AS email,
     cm.is_blocked,
     COALESCE(sc.total_points, 0)::INTEGER AS total_points,
+    COALESCE(sc.course_points, 0)::INTEGER AS course_points,
     COALESCE(sc.lecture_points, 0)::INTEGER AS lecture_points,
     COALESCE(ac.lectures_attended, 0)::INTEGER AS lectures_attended,
+    COALESCE(ac.course_lectures_attended, 0)::INTEGER AS course_lectures_attended,
     COALESCE(ac.attended_current_lecture, false)::BOOLEAN AS attended_current_lecture,
-    COALESCE(sc.current_lecture_answered, 0)::INTEGER AS current_lecture_answered
+    COALESCE(sc.current_lecture_answered, 0)::INTEGER AS current_lecture_answered,
+    COALESCE(stc.current_streak, 0)::INTEGER AS current_streak
   FROM public.classroom_members cm
   JOIN public.profiles p ON p.id = cm.user_id
   LEFT JOIN att_counts ac ON ac.user_id = cm.user_id
   LEFT JOIN score_counts sc ON sc.user_id = cm.user_id
+  LEFT JOIN streak_counts stc ON stc.user_id = cm.user_id
   WHERE cm.classroom_id = p_classroom_id
-    AND (v_is_admin OR cm.is_blocked = false);
+    AND (v_is_staff OR cm.is_blocked = false);
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.get_classroom_leaderboard(UUID, UUID) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.get_classroom_leaderboard(UUID, UUID) TO authenticated;
+REVOKE ALL ON FUNCTION public.get_classroom_leaderboard(UUID, UUID, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_classroom_leaderboard(UUID, UUID, UUID) TO authenticated;
 
 -- -----------------------------------------------------------------------------
 -- 4. ROW-LEVEL SECURITY (RLS)
 -- -----------------------------------------------------------------------------
 
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.faculty_invites ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.classrooms ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.courses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.classroom_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.lectures ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.lecture_blocks ENABLE ROW LEVEL SECURITY;
@@ -460,10 +692,10 @@ ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
 
 -- profiles
 DROP POLICY IF EXISTS "Profiles: self or admin read" ON public.profiles;
-CREATE POLICY "Profiles: self or admin read"
+CREATE POLICY "Profiles: self or staff read"
   ON public.profiles FOR SELECT
   TO authenticated
-  USING ((SELECT auth.uid()) = id OR (SELECT private.is_admin()));
+  USING ((SELECT auth.uid()) = id OR (SELECT private.is_staff()));
 
 DROP POLICY IF EXISTS "Profiles: self insert" ON public.profiles;
 CREATE POLICY "Profiles: self insert"
@@ -472,177 +704,245 @@ CREATE POLICY "Profiles: self insert"
   WITH CHECK ((SELECT auth.uid()) = id AND role = 'student');
 
 DROP POLICY IF EXISTS "Profiles: self or admin update" ON public.profiles;
-CREATE POLICY "Profiles: self or admin update"
+CREATE POLICY "Profiles: self or super admin update"
   ON public.profiles FOR UPDATE
   TO authenticated
-  USING ((SELECT auth.uid()) = id OR (SELECT private.is_admin()))
-  WITH CHECK ((SELECT auth.uid()) = id OR (SELECT private.is_admin()));
+  USING ((SELECT auth.uid()) = id OR (SELECT private.is_super_admin()))
+  WITH CHECK ((SELECT auth.uid()) = id OR (SELECT private.is_super_admin()));
+
+-- faculty_invites
+DROP POLICY IF EXISTS "Faculty invites: super admin all" ON public.faculty_invites;
+CREATE POLICY "Faculty invites: super admin all"
+  ON public.faculty_invites FOR ALL
+  TO authenticated
+  USING ((SELECT private.is_super_admin()))
+  WITH CHECK ((SELECT private.is_super_admin()));
 
 -- classrooms
 DROP POLICY IF EXISTS "Classrooms: active member or admin read" ON public.classrooms;
-CREATE POLICY "Classrooms: active member or admin read"
+CREATE POLICY "Classrooms: member, staff, or open NEP read"
   ON public.classrooms FOR SELECT
   TO authenticated
-  USING ((SELECT private.is_admin()) OR (SELECT private.is_active_member(id)));
+  USING (
+    (SELECT private.is_staff())
+    OR (SELECT private.is_active_member(id))
+    OR COALESCE((settings_json->>'isOpenNep')::boolean, false) = true
+  );
 
 DROP POLICY IF EXISTS "Classrooms: admin insert" ON public.classrooms;
-CREATE POLICY "Classrooms: admin insert"
+CREATE POLICY "Classrooms: staff insert"
   ON public.classrooms FOR INSERT
   TO authenticated
-  WITH CHECK ((SELECT private.is_admin()));
+  WITH CHECK ((SELECT private.is_staff()));
 
 DROP POLICY IF EXISTS "Classrooms: admin update" ON public.classrooms;
-CREATE POLICY "Classrooms: admin update"
+CREATE POLICY "Classrooms: owner or super admin update"
   ON public.classrooms FOR UPDATE
   TO authenticated
-  USING ((SELECT private.is_admin()))
-  WITH CHECK ((SELECT private.is_admin()));
+  USING ((SELECT private.is_super_admin()) OR admin_id = (SELECT auth.uid()))
+  WITH CHECK ((SELECT private.is_super_admin()) OR admin_id = (SELECT auth.uid()));
 
 DROP POLICY IF EXISTS "Classrooms: admin delete" ON public.classrooms;
-CREATE POLICY "Classrooms: admin delete"
+CREATE POLICY "Classrooms: owner or super admin delete"
   ON public.classrooms FOR DELETE
   TO authenticated
-  USING ((SELECT private.is_admin()));
+  USING ((SELECT private.is_super_admin()) OR admin_id = (SELECT auth.uid()));
+
+-- courses
+DROP POLICY IF EXISTS "Courses: member or staff read" ON public.courses;
+CREATE POLICY "Courses: member or staff read"
+  ON public.courses FOR SELECT
+  TO authenticated
+  USING ((SELECT private.is_staff()) OR (SELECT private.is_active_member(classroom_id)));
+
+DROP POLICY IF EXISTS "Courses: staff insert own" ON public.courses;
+CREATE POLICY "Courses: staff insert own"
+  ON public.courses FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    (SELECT private.is_super_admin())
+    OR ((SELECT private.is_staff()) AND faculty_id = (SELECT auth.uid()))
+  );
+
+DROP POLICY IF EXISTS "Courses: owner update" ON public.courses;
+CREATE POLICY "Courses: owner update"
+  ON public.courses FOR UPDATE
+  TO authenticated
+  USING ((SELECT private.owns_course(id)))
+  WITH CHECK ((SELECT private.owns_course(id)));
+
+DROP POLICY IF EXISTS "Courses: owner delete" ON public.courses;
+CREATE POLICY "Courses: owner delete"
+  ON public.courses FOR DELETE
+  TO authenticated
+  USING ((SELECT private.owns_course(id)));
 
 -- classroom_members
 DROP POLICY IF EXISTS "Classroom members: self or admin read" ON public.classroom_members;
-CREATE POLICY "Classroom members: self or admin read"
+CREATE POLICY "Classroom members: self or staff read"
   ON public.classroom_members FOR SELECT
   TO authenticated
-  USING ((SELECT auth.uid()) = user_id OR (SELECT private.is_admin()));
+  USING ((SELECT auth.uid()) = user_id OR (SELECT private.is_staff()));
 
 DROP POLICY IF EXISTS "Classroom members: admin insert" ON public.classroom_members;
-CREATE POLICY "Classroom members: admin insert"
+CREATE POLICY "Classroom members: staff insert"
   ON public.classroom_members FOR INSERT
   TO authenticated
-  WITH CHECK ((SELECT private.is_admin()));
+  WITH CHECK ((SELECT private.is_staff()));
 
 DROP POLICY IF EXISTS "Classroom members: admin update" ON public.classroom_members;
-CREATE POLICY "Classroom members: admin update"
+CREATE POLICY "Classroom members: staff update"
   ON public.classroom_members FOR UPDATE
   TO authenticated
-  USING ((SELECT private.is_admin()))
-  WITH CHECK ((SELECT private.is_admin()));
+  USING ((SELECT private.is_staff()))
+  WITH CHECK ((SELECT private.is_staff()));
 
 DROP POLICY IF EXISTS "Classroom members: admin delete" ON public.classroom_members;
-CREATE POLICY "Classroom members: admin delete"
+CREATE POLICY "Classroom members: super admin delete"
   ON public.classroom_members FOR DELETE
   TO authenticated
-  USING ((SELECT private.is_admin()));
+  USING ((SELECT private.is_super_admin()));
 
--- lectures
+-- lectures (peer faculty can ONLY read faculty_readonly lectures; ONLY owner/super_admin edits/deletes)
 DROP POLICY IF EXISTS "Lectures: active member or admin read" ON public.lectures;
-CREATE POLICY "Lectures: active member or admin read"
+CREATE POLICY "Lectures: member, owner, or peer showcase read"
   ON public.lectures FOR SELECT
   TO authenticated
-  USING ((SELECT private.is_admin()) OR (SELECT private.is_active_member(classroom_id)));
+  USING (
+    (SELECT private.is_super_admin())
+    OR (SELECT private.is_active_member(classroom_id))
+    OR (
+      (SELECT private.is_staff())
+      AND (visibility = 'faculty_readonly' OR (SELECT private.owns_lecture(id)))
+    )
+  );
 
 DROP POLICY IF EXISTS "Lectures: admin insert" ON public.lectures;
-CREATE POLICY "Lectures: admin insert"
+CREATE POLICY "Lectures: owner or staff insert"
   ON public.lectures FOR INSERT
   TO authenticated
-  WITH CHECK ((SELECT private.is_admin()));
+  WITH CHECK (
+    (SELECT private.is_super_admin())
+    OR (
+      (SELECT private.is_staff())
+      AND (owner_id IS NULL OR owner_id = (SELECT auth.uid()))
+      AND (course_id IS NULL OR (SELECT private.owns_course(course_id)))
+    )
+  );
 
 DROP POLICY IF EXISTS "Lectures: admin update" ON public.lectures;
-CREATE POLICY "Lectures: admin update"
+CREATE POLICY "Lectures: owner update"
   ON public.lectures FOR UPDATE
   TO authenticated
-  USING ((SELECT private.is_admin()))
-  WITH CHECK ((SELECT private.is_admin()));
+  USING ((SELECT private.owns_lecture(id)))
+  WITH CHECK ((SELECT private.owns_lecture(id)));
 
 DROP POLICY IF EXISTS "Lectures: admin delete" ON public.lectures;
-CREATE POLICY "Lectures: admin delete"
+CREATE POLICY "Lectures: owner delete"
   ON public.lectures FOR DELETE
   TO authenticated
-  USING ((SELECT private.is_admin()));
+  USING ((SELECT private.owns_lecture(id)));
 
 -- lecture_blocks
 DROP POLICY IF EXISTS "Lecture blocks: active member or admin read" ON public.lecture_blocks;
-CREATE POLICY "Lecture blocks: active member or admin read"
+CREATE POLICY "Lecture blocks: member, owner, or peer read"
   ON public.lecture_blocks FOR SELECT
   TO authenticated
   USING (
-    (SELECT private.is_admin())
+    (SELECT private.is_super_admin())
     OR EXISTS (
       SELECT 1 FROM public.lectures l
       WHERE l.id = lecture_blocks.lecture_id
-        AND (SELECT private.is_active_member(l.classroom_id))
+        AND (
+          (SELECT private.is_active_member(l.classroom_id))
+          OR (
+            (SELECT private.is_staff())
+            AND (l.visibility = 'faculty_readonly' OR (SELECT private.owns_lecture(l.id)))
+          )
+        )
     )
   );
 
 DROP POLICY IF EXISTS "Lecture blocks: admin insert" ON public.lecture_blocks;
-CREATE POLICY "Lecture blocks: admin insert"
+CREATE POLICY "Lecture blocks: lecture owner insert"
   ON public.lecture_blocks FOR INSERT
   TO authenticated
-  WITH CHECK ((SELECT private.is_admin()));
+  WITH CHECK ((SELECT private.owns_lecture(lecture_id)));
 
 DROP POLICY IF EXISTS "Lecture blocks: admin update" ON public.lecture_blocks;
-CREATE POLICY "Lecture blocks: admin update"
+CREATE POLICY "Lecture blocks: lecture owner update"
   ON public.lecture_blocks FOR UPDATE
   TO authenticated
-  USING ((SELECT private.is_admin()))
-  WITH CHECK ((SELECT private.is_admin()));
+  USING ((SELECT private.owns_lecture(lecture_id)))
+  WITH CHECK ((SELECT private.owns_lecture(lecture_id)));
 
 DROP POLICY IF EXISTS "Lecture blocks: admin delete" ON public.lecture_blocks;
-CREATE POLICY "Lecture blocks: admin delete"
+CREATE POLICY "Lecture blocks: lecture owner delete"
   ON public.lecture_blocks FOR DELETE
   TO authenticated
-  USING ((SELECT private.is_admin()));
+  USING ((SELECT private.owns_lecture(lecture_id)));
 
--- student_responses (read own or admin; writes controlled via server API / admin)
+-- student_responses
 DROP POLICY IF EXISTS "Student responses: self or admin read" ON public.student_responses;
-CREATE POLICY "Student responses: self or admin read"
+CREATE POLICY "Student responses: self or staff read"
   ON public.student_responses FOR SELECT
   TO authenticated
   USING (
-    (SELECT private.is_admin())
+    (SELECT private.is_staff())
     OR ((SELECT auth.uid()) = user_id AND (SELECT private.is_active_member(classroom_id)))
   );
 
 DROP POLICY IF EXISTS "Student responses: admin insert" ON public.student_responses;
-CREATE POLICY "Student responses: admin insert"
+CREATE POLICY "Student responses: staff insert"
   ON public.student_responses FOR INSERT
   TO authenticated
-  WITH CHECK ((SELECT private.is_admin()));
+  WITH CHECK ((SELECT private.is_staff()));
 
 DROP POLICY IF EXISTS "Student responses: admin update" ON public.student_responses;
-CREATE POLICY "Student responses: admin update"
+CREATE POLICY "Student responses: staff update"
   ON public.student_responses FOR UPDATE
   TO authenticated
-  USING ((SELECT private.is_admin()))
-  WITH CHECK ((SELECT private.is_admin()));
+  USING ((SELECT private.is_staff()))
+  WITH CHECK ((SELECT private.is_staff()));
 
 DROP POLICY IF EXISTS "Student responses: admin delete" ON public.student_responses;
-CREATE POLICY "Student responses: admin delete"
+CREATE POLICY "Student responses: lecture owner delete"
   ON public.student_responses FOR DELETE
   TO authenticated
-  USING ((SELECT private.is_admin()));
+  USING ((SELECT private.owns_lecture(lecture_id)));
 
--- library_items
+-- library_items (other faculty can view; only owner or course faculty can edit/delete)
 DROP POLICY IF EXISTS "Library items: active member or admin read" ON public.library_items;
-CREATE POLICY "Library items: active member or admin read"
+CREATE POLICY "Library items: active member or staff read"
   ON public.library_items FOR SELECT
   TO authenticated
-  USING ((SELECT private.is_admin()) OR (SELECT private.is_active_member(classroom_id)));
+  USING ((SELECT private.is_staff()) OR (SELECT private.is_active_member(classroom_id)));
 
 DROP POLICY IF EXISTS "Library items: admin insert" ON public.library_items;
-CREATE POLICY "Library items: admin insert"
+CREATE POLICY "Library items: owner or staff insert"
   ON public.library_items FOR INSERT
   TO authenticated
-  WITH CHECK ((SELECT private.is_admin()));
+  WITH CHECK (
+    (SELECT private.is_super_admin())
+    OR (
+      (SELECT private.is_staff())
+      AND (owner_id IS NULL OR owner_id = (SELECT auth.uid()))
+      AND (course_id IS NULL OR (SELECT private.owns_course(course_id)))
+    )
+  );
 
 DROP POLICY IF EXISTS "Library items: admin update" ON public.library_items;
-CREATE POLICY "Library items: admin update"
+CREATE POLICY "Library items: owner update"
   ON public.library_items FOR UPDATE
   TO authenticated
-  USING ((SELECT private.is_admin()))
-  WITH CHECK ((SELECT private.is_admin()));
+  USING ((SELECT private.owns_library_item(owner_id, course_id)))
+  WITH CHECK ((SELECT private.owns_library_item(owner_id, course_id)));
 
 DROP POLICY IF EXISTS "Library items: admin delete" ON public.library_items;
-CREATE POLICY "Library items: admin delete"
+CREATE POLICY "Library items: owner delete"
   ON public.library_items FOR DELETE
   TO authenticated
-  USING ((SELECT private.is_admin()));
+  USING ((SELECT private.owns_library_item(owner_id, course_id)));
 
 -- student_notes
 DROP POLICY IF EXISTS "Student notes: self active member select" ON public.student_notes;
@@ -733,11 +1033,11 @@ CREATE POLICY "Checklist progress: self active member delete"
 
 -- lecture_attendance
 DROP POLICY IF EXISTS "Lecture attendance: self or admin select" ON public.lecture_attendance;
-CREATE POLICY "Lecture attendance: self or admin select"
+CREATE POLICY "Lecture attendance: self or staff select"
   ON public.lecture_attendance FOR SELECT
   TO authenticated
   USING (
-    (SELECT private.is_admin())
+    (SELECT private.is_staff())
     OR ((SELECT auth.uid()) = user_id AND (SELECT private.is_active_member(classroom_id)))
   );
 
@@ -758,12 +1058,12 @@ CREATE POLICY "Lecture attendance: self active member update"
   WITH CHECK ((SELECT auth.uid()) = user_id AND (SELECT private.is_active_member(classroom_id)));
 
 DROP POLICY IF EXISTS "Lecture attendance: admin delete" ON public.lecture_attendance;
-CREATE POLICY "Lecture attendance: admin delete"
+CREATE POLICY "Lecture attendance: lecture owner delete"
   ON public.lecture_attendance FOR DELETE
   TO authenticated
-  USING ((SELECT private.is_admin()));
+  USING ((SELECT private.owns_lecture(lecture_id)));
 
--- app_settings (publicly readable site branding, legal text & verification meta; admin-writable only)
+-- app_settings
 DROP POLICY IF EXISTS "App settings: public read" ON public.app_settings;
 CREATE POLICY "App settings: public read"
   ON public.app_settings FOR SELECT
@@ -771,29 +1071,30 @@ CREATE POLICY "App settings: public read"
   USING (true);
 
 DROP POLICY IF EXISTS "App settings: admin insert" ON public.app_settings;
-CREATE POLICY "App settings: admin insert"
+CREATE POLICY "App settings: super admin insert"
   ON public.app_settings FOR INSERT
   TO authenticated
-  WITH CHECK ((SELECT private.is_admin()));
+  WITH CHECK ((SELECT private.is_super_admin()));
 
 DROP POLICY IF EXISTS "App settings: admin update" ON public.app_settings;
-CREATE POLICY "App settings: admin update"
+CREATE POLICY "App settings: super admin update"
   ON public.app_settings FOR UPDATE
   TO authenticated
-  USING ((SELECT private.is_admin()))
-  WITH CHECK ((SELECT private.is_admin()));
+  USING ((SELECT private.is_super_admin()))
+  WITH CHECK ((SELECT private.is_super_admin()));
 
 DROP POLICY IF EXISTS "App settings: admin delete" ON public.app_settings;
-CREATE POLICY "App settings: admin delete"
+CREATE POLICY "App settings: super admin delete"
   ON public.app_settings FOR DELETE
   TO authenticated
-  USING ((SELECT private.is_admin()));
+  USING ((SELECT private.is_super_admin()));
 
 -- -----------------------------------------------------------------------------
 -- 5. SUPABASE REALTIME PUBLICATION & REPLICA IDENTITY
 -- -----------------------------------------------------------------------------
 
 ALTER TABLE public.classrooms REPLICA IDENTITY FULL;
+ALTER TABLE public.courses REPLICA IDENTITY FULL;
 ALTER TABLE public.classroom_members REPLICA IDENTITY FULL;
 ALTER TABLE public.lectures REPLICA IDENTITY FULL;
 ALTER TABLE public.lecture_blocks REPLICA IDENTITY FULL;
@@ -807,6 +1108,7 @@ DECLARE
   v_table TEXT;
   v_tables TEXT[] := ARRAY[
     'classrooms',
+    'courses',
     'classroom_members',
     'lectures',
     'lecture_blocks',

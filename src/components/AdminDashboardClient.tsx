@@ -6,7 +6,9 @@ import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   Check,
+  Compass,
   Copy,
   Download,
   ExternalLink,
@@ -21,18 +23,25 @@ import {
   LogOut,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import { isSuperAdminRole } from '@/lib/roles';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { AdminSiteSettingsModal } from '@/components/AdminSiteSettingsModal';
-import type { AppSettings, Profile } from '@/types/database';
+import type { AppSettings, LiveConcurrencyMode, Profile } from '@/types/database';
 
 export interface AdminClassroomSummary {
   id: string;
   title: string;
   description: string;
   join_code: string;
+  admin_id?: string | null;
   member_count: number;
   lecture_count: number;
+  my_lecture_count?: number;
+  course_count?: number;
+  my_course_count?: number;
   is_live: boolean;
+  is_open_nep?: boolean;
+  live_concurrency_mode?: LiveConcurrencyMode;
 }
 
 interface AdminDashboardClientProps {
@@ -54,10 +63,15 @@ export function AdminDashboardClient({
   const [siteSettingsOpen, setSiteSettingsOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const [isOpenNep, setIsOpenNep] = useState(false);
+  const [concurrencyMode, setConcurrencyMode] =
+    useState<LiveConcurrencyMode>('single');
   const [creating, setCreating] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const isSuperAdmin = isSuperAdminRole(profile.role);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,10 +82,21 @@ export function AdminDashboardClient({
       const res = await fetch('/api/admin/classrooms', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title, description }),
+        body: JSON.stringify({
+          title,
+          description,
+          isOpenNep,
+          liveConcurrencyMode: concurrencyMode,
+        }),
       });
       const data = (await res.json()) as {
-        classroom?: { id: string; title: string; description: string; join_code: string };
+        classroom?: {
+          id: string;
+          title: string;
+          description: string;
+          join_code: string;
+          admin_id?: string | null;
+        };
         error?: string;
       };
       if (!res.ok || !data.classroom) {
@@ -84,14 +109,21 @@ export function AdminDashboardClient({
           title: data.classroom!.title,
           description: data.classroom!.description,
           join_code: data.classroom!.join_code,
+          admin_id: data.classroom!.admin_id ?? profile.id,
           member_count: 0,
           lecture_count: 0,
+          my_lecture_count: 0,
+          course_count: 0,
+          my_course_count: 0,
           is_live: false,
+          is_open_nep: isOpenNep,
+          live_concurrency_mode: concurrencyMode,
         },
         ...prev,
       ]);
       setTitle('');
       setDescription('');
+      setIsOpenNep(false);
     } finally {
       setCreating(false);
     }
@@ -119,6 +151,7 @@ export function AdminDashboardClient({
   };
 
   const handleRegenerateCode = async (id: string) => {
+    setError(null);
     const res = await fetch('/api/admin/classrooms', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -126,6 +159,7 @@ export function AdminDashboardClient({
     });
     const data = (await res.json()) as {
       classroom?: { join_code: string };
+      error?: string;
     };
     if (res.ok && data.classroom) {
       setClassrooms((prev) =>
@@ -133,18 +167,24 @@ export function AdminDashboardClient({
           c.id === id ? { ...c, join_code: data.classroom!.join_code } : c
         )
       );
+    } else if (data.error) {
+      setError(data.error);
     }
   };
 
   const handleDelete = async (id: string, name: string) => {
-    if (!window.confirm(`Delete classroom "${name}" and all its lectures?`)) {
+    if (!window.confirm(`Delete classroom "${name}" and all its courses/lectures?`)) {
       return;
     }
+    setError(null);
     const res = await fetch(`/api/admin/classrooms?id=${id}`, {
       method: 'DELETE',
     });
     if (res.ok) {
       setClassrooms((prev) => prev.filter((c) => c.id !== id));
+    } else {
+      const d = (await res.json()) as { error?: string };
+      setError(d.error ?? 'Failed to delete classroom.');
     }
   };
 
@@ -174,19 +214,21 @@ export function AdminDashboardClient({
             {siteSettings.appName.charAt(0).toUpperCase() || 'P'}
           </span>
           <span className="font-semibold tracking-tight truncate">
-            {siteSettings.appName} · Instructor Studio
+            {siteSettings.appName} · {isSuperAdmin ? 'Institute Studio' : 'Faculty Studio'}
           </span>
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3">
-          <button
-            type="button"
-            onClick={() => setSiteSettingsOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#F59E0B]/50 bg-[#F59E0B]/15 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-[#F59E0B]/25 cursor-pointer"
-          >
-            <Settings className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Site Settings</span>
-          </button>
+          {isSuperAdmin && (
+            <button
+              type="button"
+              onClick={() => setSiteSettingsOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#F59E0B]/50 bg-[#F59E0B]/15 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-[#F59E0B]/25 cursor-pointer"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Faculty &amp; Site Control</span>
+            </button>
+          )}
           <Link
             href="/"
             className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20"
@@ -196,7 +238,7 @@ export function AdminDashboardClient({
           </Link>
           <ThemeToggle />
           <span className="hidden md:inline text-xs text-slate-200">
-            {profile.full_name || profile.email}
+            {profile.full_name || profile.email} ({profile.role})
           </span>
           <button
             type="button"
@@ -218,11 +260,14 @@ export function AdminDashboardClient({
           >
             <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-[#FACC15]">
               <Shield className="h-4 w-4" />
-              Admin Classroom Manager
+              {isSuperAdmin ? 'Cohort Classroom Manager' : 'Faculty Cohort Studio'}
             </div>
             <h1 className="text-2xl font-bold tracking-tight">
-              Create a New Classroom
+              Create a Cohort Classroom
             </h1>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Create shared cohorts (e.g., <em>Second Year</em>, <em>Third Year</em>, <em>Major Students</em>, <em>Open NEP</em>). Inside any cohort, each faculty adds &amp; owns their own courses while viewing peer lectures read-only.
+            </p>
 
             <div className="grid gap-3 sm:grid-cols-2">
               <input
@@ -230,7 +275,7 @@ export function AdminDashboardClient({
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="Classroom title (e.g. Database Management)"
+                placeholder="Cohort title (e.g. Second Year SY-2027)"
                 className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#F59E0B]"
               />
               <input
@@ -240,6 +285,32 @@ export function AdminDashboardClient({
                 placeholder="Short description (optional)"
                 className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#F59E0B]"
               />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 text-xs">
+              <label className="inline-flex items-center gap-2 font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isOpenNep}
+                  onChange={(e) => setIsOpenNep(e.target.checked)}
+                  className="h-4 w-4 accent-[#F59E0B]"
+                />
+                <span>Open NEP (anyone can join without Join Code)</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 font-medium">
+                <span>Live Mode:</span>
+                <select
+                  value={concurrencyMode}
+                  onChange={(e) =>
+                    setConcurrencyMode(e.target.value as LiveConcurrencyMode)
+                  }
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-semibold"
+                >
+                  <option value="single">Single Live Slot per Cohort</option>
+                  <option value="parallel">Allow Parallel Faculty Courses Live</option>
+                </select>
+              </label>
             </div>
 
             {error && (
@@ -254,7 +325,7 @@ export function AdminDashboardClient({
               className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[var(--primary-btn)] px-5 py-2 text-sm font-semibold text-[var(--primary-btn-text)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
             >
               <Plus className="h-4 w-4" />
-              {creating ? 'Creating...' : 'Create Classroom'}
+              {creating ? 'Creating...' : 'Create Cohort Classroom'}
             </button>
           </form>
 
@@ -269,7 +340,7 @@ export function AdminDashboardClient({
                 Load Demo Classroom (EFW)
               </h2>
               <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-                Seeds <strong>EFW (Electromagnetic Field &amp; Waves)</strong> with Content/KaTeX slides, SCQ, MCQ, T/F, NAT Word Cloud (Coulomb&apos;s Law vs Ampere&apos;s Law), Drag-and-Drop matching, Fill-in-Blank, a 3D Dipole embed, and Library resources.
+                Seeds an Open NEP demo cohort with your own Course track, Content/KaTeX slides, SCQ, MCQ, T/F, NAT Word Cloud, Drag-and-Drop, 3D Dipole embed, and Library resources.
               </p>
             </div>
 
@@ -289,121 +360,139 @@ export function AdminDashboardClient({
         <section className="space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-bold tracking-tight">
-              Your Classrooms ({classrooms.length})
+              Shared Cohort Classrooms ({classrooms.length})
             </h2>
           </div>
 
           {classrooms.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--surface)] p-10 text-center text-sm text-[var(--text-secondary)]">
-              Create your first classroom above or click <strong>Load Demo Classroom</strong> to test everything right away.
+              Create your first cohort classroom above or click <strong>Load Demo Classroom</strong> to test everything right away.
             </div>
           ) : (
             <div className="grid gap-4 md:grid-cols-2">
-              {classrooms.map((c) => (
-                <div
-                  key={c.id}
-                  className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-5 shadow-xs flex flex-col justify-between gap-4"
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-2.5 py-1 font-mono text-xs font-bold tracking-wider">
-                          {c.join_code}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyCode(c.id, c.join_code)}
-                          title="Copy join code"
-                          className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 text-[11px] font-medium hover:border-[#F59E0B] cursor-pointer"
-                        >
-                          {copiedId === c.id ? (
-                            <>
-                              <Check className="h-3 w-3 text-emerald-600" />
-                              Copied
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3 w-3" />
-                              Copy
-                            </>
+              {classrooms.map((c) => {
+                const canManageClassroom =
+                  isSuperAdmin || c.admin_id === profile.id;
+                return (
+                  <div
+                    key={c.id}
+                    className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] p-5 shadow-xs flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-2.5 py-1 font-mono text-xs font-bold tracking-wider">
+                            {c.join_code}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyCode(c.id, c.join_code)}
+                            title="Copy join code"
+                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 text-[11px] font-medium hover:border-[#F59E0B] cursor-pointer"
+                          >
+                            {copiedId === c.id ? (
+                              <>
+                                <Check className="h-3 w-3 text-emerald-600" />
+                                Copied
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                Copy
+                              </>
+                            )}
+                          </button>
+                          {canManageClassroom && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRegenerateCode(c.id)}
+                              title="Regenerate join code"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-subtle)] hover:border-[#F59E0B] cursor-pointer"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                            </button>
                           )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleRegenerateCode(c.id)}
-                          title="Regenerate join code"
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-subtle)] hover:border-[#F59E0B] cursor-pointer"
-                        >
-                          <RefreshCw className="h-3 w-3" />
-                        </button>
+                          {c.is_open_nep && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                              <Compass className="h-3 w-3" />
+                              Open NEP
+                            </span>
+                          )}
+                        </div>
+
+                        {c.is_live ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                            <Radio className="h-3 w-3 animate-pulse" />
+                            LIVE
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                            Offline
+                          </span>
+                        )}
                       </div>
 
-                      {c.is_live ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                          <Radio className="h-3 w-3 animate-pulse" />
-                          LIVE
-                        </span>
-                      ) : (
-                        <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-                          Offline
-                        </span>
+                      <h3 className="text-lg font-bold tracking-tight">{c.title}</h3>
+                      {c.description && (
+                        <p className="text-xs text-[var(--text-secondary)] line-clamp-2">
+                          {c.description}
+                        </p>
                       )}
+
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-secondary)] pt-1">
+                        <span className="inline-flex items-center gap-1">
+                          <Users className="h-3.5 w-3.5" />
+                          {c.member_count} students
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <BookOpen className="h-3.5 w-3.5" />
+                          {c.course_count ?? 0} courses ({c.my_course_count ?? 0} yours)
+                        </span>
+                        <span>
+                          {c.lecture_count} lectures ({c.my_lecture_count ?? 0} yours)
+                        </span>
+                      </div>
                     </div>
 
-                    <h3 className="text-lg font-bold tracking-tight">{c.title}</h3>
-                    {c.description && (
-                      <p className="text-xs text-[var(--text-secondary)] line-clamp-2">
-                        {c.description}
-                      </p>
-                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
+                      <div className="flex items-center gap-2">
+                        <a
+                          href={`/api/admin/export?classroomId=${c.id}`}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3 text-xs font-semibold hover:border-[#F59E0B]"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          CSV
+                        </a>
+                        <Link
+                          href={`/classroom/${c.id}`}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3 text-xs font-semibold hover:border-[#F59E0B]"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          Student View
+                        </Link>
+                        {canManageClassroom && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(c.id, c.title)}
+                            title="Delete classroom"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
 
-                    <div className="flex items-center gap-4 text-xs text-[var(--text-secondary)] pt-1">
-                      <span className="inline-flex items-center gap-1">
-                        <Users className="h-3.5 w-3.5" />
-                        {c.member_count} student{c.member_count === 1 ? '' : 's'}
-                      </span>
-                      <span>
-                        {c.lecture_count} lecture{c.lecture_count === 1 ? '' : 's'}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
-                    <div className="flex items-center gap-2">
-                      <a
-                        href={`/api/admin/export?classroomId=${c.id}`}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3 text-xs font-semibold hover:border-[#F59E0B]"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        CSV
-                      </a>
                       <Link
-                        href={`/classroom/${c.id}`}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3 text-xs font-semibold hover:border-[#F59E0B]"
+                        href={`/admin/classroom/${c.id}`}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--primary-btn)] px-4 text-xs font-bold text-[var(--primary-btn-text)] hover:opacity-90"
                       >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        Student View
+                        Open Course Studio
+                        <ArrowRight className="h-3.5 w-3.5" />
                       </Link>
-                      <button
-                        type="button"
-                        onClick={() => void handleDelete(c.id, c.title)}
-                        title="Delete classroom"
-                        className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
                     </div>
-
-                    <Link
-                      href={`/admin/classroom/${c.id}`}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--primary-btn)] px-4 text-xs font-bold text-[var(--primary-btn-text)] hover:opacity-90"
-                    >
-                      Open Studio
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </Link>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

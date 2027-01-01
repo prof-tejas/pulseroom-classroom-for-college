@@ -6,6 +6,7 @@ import {
   ArrowUp,
   Ban,
   CheckCircle2,
+  Flame,
   Loader2,
   RefreshCw,
   Search,
@@ -13,9 +14,9 @@ import {
   UserX,
   X,
 } from 'lucide-react';
-import type { LeaderboardRow } from '@/types/database';
+import type { Course, LeaderboardRow } from '@/types/database';
 
-export type LeaderboardScope = 'overall' | 'lecture';
+export type LeaderboardScope = 'overall' | 'course' | 'lecture';
 export type LeaderboardSortKey = 'roll' | 'name' | 'score' | 'lectures';
 
 interface LeaderboardModalProps {
@@ -27,6 +28,10 @@ interface LeaderboardModalProps {
   onScopeChange: (scope: LeaderboardScope) => void;
   lectureId: string | null;
   lectureTitle?: string | null;
+  courseId?: string | null;
+  courseTitle?: string | null;
+  courses?: Course[];
+  onCourseChange?: (courseId: string | null) => void;
   isAdmin?: boolean;
   onlineUserIds?: Set<string>;
   refreshKey?: number;
@@ -44,6 +49,10 @@ export function LeaderboardModal({
   onScopeChange,
   lectureId,
   lectureTitle,
+  courseId,
+  courseTitle,
+  courses = [],
+  onCourseChange,
   isAdmin = false,
   onlineUserIds,
   refreshKey = 0,
@@ -53,8 +62,12 @@ export function LeaderboardModal({
 }: LeaderboardModalProps) {
   const [rows, setRows] = useState<LeaderboardRow[]>([]);
   const [totalLectures, setTotalLectures] = useState(0);
+  const [totalCourseLectures, setTotalCourseLectures] = useState(0);
   const [resolvedLectureTitle, setResolvedLectureTitle] = useState<string | null>(
     lectureTitle ?? null
+  );
+  const [resolvedCourseTitle, setResolvedCourseTitle] = useState<string | null>(
+    courseTitle ?? null
   );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,25 +76,29 @@ export function LeaderboardModal({
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
 
+  const buildQueryString = useCallback(() => {
+    const params = new URLSearchParams();
+    if (lectureId) params.set('lectureId', lectureId);
+    if (courseId) params.set('courseId', courseId);
+    const str = params.toString();
+    return str ? `?${str}` : '';
+  }, [lectureId, courseId]);
+
   const fetchLeaderboard = useCallback(async () => {
     if (!open) return;
     setLoading(true);
     setError(null);
     try {
-      const qs =
-        scope === 'lecture' && lectureId
-          ? `?lectureId=${encodeURIComponent(lectureId)}`
-          : lectureId
-            ? `?lectureId=${encodeURIComponent(lectureId)}`
-            : '';
       const res = await fetch(
-        `/api/classrooms/${classroomId}/leaderboard${qs}`,
+        `/api/classrooms/${classroomId}/leaderboard${buildQueryString()}`,
         { cache: 'no-store' }
       );
       const data = (await res.json()) as {
         rows?: LeaderboardRow[];
         totalLectures?: number;
+        totalCourseLectures?: number;
         lectureTitle?: string | null;
+        courseTitle?: string | null;
         error?: string;
       };
       if (!res.ok) {
@@ -90,27 +107,30 @@ export function LeaderboardModal({
       }
       setRows(data.rows ?? []);
       setTotalLectures(data.totalLectures ?? 0);
+      setTotalCourseLectures(data.totalCourseLectures ?? 0);
       setResolvedLectureTitle(data.lectureTitle ?? lectureTitle ?? null);
+      setResolvedCourseTitle(data.courseTitle ?? courseTitle ?? null);
     } catch {
       setError('Network error while loading leaderboard.');
     } finally {
       setLoading(false);
     }
-  }, [open, classroomId, scope, lectureId, lectureTitle]);
+  }, [open, classroomId, buildQueryString, lectureTitle, courseTitle]);
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    const qs = lectureId ? `?lectureId=${encodeURIComponent(lectureId)}` : '';
-
-    fetch(`/api/classrooms/${classroomId}/leaderboard${qs}`, {
-      cache: 'no-store',
-    })
+    fetch(
+      `/api/classrooms/${classroomId}/leaderboard${buildQueryString()}`,
+      { cache: 'no-store' }
+    )
       .then(async (res) => {
         const data = (await res.json()) as {
           rows?: LeaderboardRow[];
           totalLectures?: number;
+          totalCourseLectures?: number;
           lectureTitle?: string | null;
+          courseTitle?: string | null;
           error?: string;
         };
         if (cancelled) return;
@@ -121,7 +141,9 @@ export function LeaderboardModal({
         setError(null);
         setRows(data.rows ?? []);
         setTotalLectures(data.totalLectures ?? 0);
+        setTotalCourseLectures(data.totalCourseLectures ?? 0);
         setResolvedLectureTitle(data.lectureTitle ?? lectureTitle ?? null);
+        setResolvedCourseTitle(data.courseTitle ?? courseTitle ?? null);
       })
       .catch(() => {
         if (!cancelled) {
@@ -135,7 +157,7 @@ export function LeaderboardModal({
     return () => {
       cancelled = true;
     };
-  }, [open, classroomId, scope, lectureId, lectureTitle, refreshKey]);
+  }, [open, classroomId, scope, lectureId, courseId, lectureTitle, courseTitle, refreshKey, buildQueryString]);
 
   const handleSortClick = (key: LeaderboardSortKey) => {
     if (sortBy === key) {
@@ -146,27 +168,34 @@ export function LeaderboardModal({
     }
   };
 
-  // Rank each row by active scope score (so #1 is always highest scorer even when sorted by Roll No. or Name)
+  const getScopePoints = useCallback(
+    (row: LeaderboardRow) => {
+      if (scope === 'lecture') return row.lecturePoints;
+      if (scope === 'course') return row.coursePoints ?? row.totalPoints;
+      return row.totalPoints;
+    },
+    [scope]
+  );
+
   const rankMap = useMemo(() => {
     const scored = [...rows].sort((a, b) => {
-      const scoreA = scope === 'lecture' ? a.lecturePoints : a.totalPoints;
-      const scoreB = scope === 'lecture' ? b.lecturePoints : b.totalPoints;
-      if (scoreB !== scoreA) return scoreB - scoreA;
+      const sa = getScopePoints(a);
+      const sb = getScopePoints(b);
+      if (sb !== sa) return sb - sa;
       return b.lecturesAttended - a.lecturesAttended;
     });
     const map = new Map<string, number>();
     let currentRank = 1;
     scored.forEach((row, idx) => {
       if (idx > 0) {
-        const prev = scored[idx - 1];
-        const prevScore = scope === 'lecture' ? prev.lecturePoints : prev.totalPoints;
-        const currScore = scope === 'lecture' ? row.lecturePoints : row.totalPoints;
+        const prevScore = getScopePoints(scored[idx - 1]);
+        const currScore = getScopePoints(row);
         if (currScore < prevScore) currentRank = idx + 1;
       }
       map.set(row.userId, currentRank);
     });
     return map;
-  }, [rows, scope]);
+  }, [rows, getScopePoints]);
 
   const visibleRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -175,6 +204,7 @@ export function LeaderboardModal({
           (r) =>
             r.fullName.toLowerCase().includes(q) ||
             r.rollNumber.toLowerCase().includes(q) ||
+            (r.backgroundStream ?? '').toLowerCase().includes(q) ||
             (r.email ?? '').toLowerCase().includes(q)
         )
       : rows;
@@ -197,20 +227,23 @@ export function LeaderboardModal({
         );
       }
       if (sortBy === 'lectures') {
-        if (a.lecturesAttended !== b.lecturesAttended) {
-          return (a.lecturesAttended - b.lecturesAttended) * dir;
-        }
-        const sa = scope === 'lecture' ? a.lecturePoints : a.totalPoints;
-        const sb = scope === 'lecture' ? b.lecturePoints : b.totalPoints;
-        return (sa - sb) * dir;
+        const la =
+          scope === 'course'
+            ? (a.courseLecturesAttended ?? a.lecturesAttended)
+            : a.lecturesAttended;
+        const lb =
+          scope === 'course'
+            ? (b.courseLecturesAttended ?? b.lecturesAttended)
+            : b.lecturesAttended;
+        if (la !== lb) return (la - lb) * dir;
+        return (getScopePoints(a) - getScopePoints(b)) * dir;
       }
-      // score
-      const sa = scope === 'lecture' ? a.lecturePoints : a.totalPoints;
-      const sb = scope === 'lecture' ? b.lecturePoints : b.totalPoints;
+      const sa = getScopePoints(a);
+      const sb = getScopePoints(b);
       if (sa !== sb) return (sa - sb) * dir;
       return (a.lecturesAttended - b.lecturesAttended) * dir;
     });
-  }, [rows, searchQuery, sortBy, sortDir, scope]);
+  }, [rows, searchQuery, sortBy, sortDir, scope, getScopePoints]);
 
   const runModeration = async (
     userId: string,
@@ -239,6 +272,7 @@ export function LeaderboardModal({
   ];
 
   const SortIcon = sortDir === 'asc' ? ArrowUp : ArrowDown;
+  const activeDenom = scope === 'course' ? totalCourseLectures : totalLectures;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/60">
@@ -253,12 +287,15 @@ export function LeaderboardModal({
               <h2 className="text-lg font-bold tracking-tight truncate">
                 {scope === 'lecture'
                   ? `Lecture Leaderboard${resolvedLectureTitle ? ` · ${resolvedLectureTitle}` : ''}`
-                  : `Overall Leaderboard · ${classroomTitle}`}
+                  : scope === 'course'
+                    ? `Course Leaderboard${resolvedCourseTitle ? ` · ${resolvedCourseTitle}` : ''}`
+                    : `Overall Cohort · ${classroomTitle}`}
               </h2>
               <p className="text-xs text-[var(--text-secondary)]">
-                {rows.length} student{rows.length === 1 ? '' : 's'} · {totalLectures} total lecture
-                {totalLectures === 1 ? '' : 's'}
-                {scope === 'lecture' && ' · Showing score earned in this lecture'}
+                {rows.length} student{rows.length === 1 ? '' : 's'} · {activeDenom} lecture
+                {activeDenom === 1 ? '' : 's'}
+                {scope === 'course' && ' · Course-isolated score'}
+                {scope === 'lecture' && ' · Score earned in this lecture'}
               </p>
             </div>
           </div>
@@ -284,33 +321,62 @@ export function LeaderboardModal({
           </div>
         </div>
 
-        {/* Controls: Scope Switcher + Search + Sort Options */}
+        {/* Controls: 3-Scope Switcher + Course Switch + Search + Sort */}
         <div className="p-4 border-b border-[var(--border-subtle)] bg-[var(--surface-muted)]/40 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] p-1 self-start">
-              <button
-                type="button"
-                onClick={() => onScopeChange('overall')}
-                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
-                  scope === 'overall'
-                    ? 'bg-[var(--primary-btn)] text-[var(--primary-btn-text)]'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                Overall Score
-              </button>
-              <button
-                type="button"
-                disabled={!lectureId}
-                onClick={() => onScopeChange('lecture')}
-                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition disabled:opacity-40 cursor-pointer ${
-                  scope === 'lecture'
-                    ? 'bg-[var(--primary-btn)] text-[var(--primary-btn-text)]'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                This Lecture
-              </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] p-1">
+                <button
+                  type="button"
+                  onClick={() => onScopeChange('overall')}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                    scope === 'overall'
+                      ? 'bg-[var(--primary-btn)] text-[var(--primary-btn-text)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Overall Cohort
+                </button>
+                {(courseId || courses.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => onScopeChange('course')}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                      scope === 'course'
+                        ? 'bg-[var(--primary-btn)] text-[var(--primary-btn-text)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    Course Score
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={!lectureId}
+                  onClick={() => onScopeChange('lecture')}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-bold transition disabled:opacity-40 cursor-pointer ${
+                    scope === 'lecture'
+                      ? 'bg-[var(--primary-btn)] text-[var(--primary-btn-text)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  This Lecture
+                </button>
+              </div>
+
+              {scope === 'course' && courses.length > 1 && onCourseChange && (
+                <select
+                  value={courseId ?? ''}
+                  onChange={(e) => onCourseChange(e.target.value || null)}
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-bold"
+                >
+                  {courses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.title}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             <div className="relative flex-1 sm:max-w-xs">
@@ -319,7 +385,7 @@ export function LeaderboardModal({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search roll no. or name..."
+                placeholder="Search roll no., name, stream..."
                 className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] pl-9 pr-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#F59E0B]"
               />
             </div>
@@ -351,7 +417,6 @@ export function LeaderboardModal({
               type="button"
               onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
               className="ml-auto inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-semibold hover:border-[#F59E0B] cursor-pointer"
-              title="Toggle ascending / descending"
             >
               <SortIcon className="h-3 w-3" />
               {sortDir === 'asc' ? 'Ascending' : 'Descending'}
@@ -410,7 +475,7 @@ export function LeaderboardModal({
                         onClick={() => handleSortClick('lectures')}
                         className="inline-flex items-center gap-1 font-bold hover:text-[var(--text-primary)] cursor-pointer"
                       >
-                        Lectures Attended
+                        Lectures
                         {sortBy === 'lectures' && <SortIcon className="h-3 w-3" />}
                       </button>
                     </th>
@@ -420,7 +485,11 @@ export function LeaderboardModal({
                         onClick={() => handleSortClick('score')}
                         className="inline-flex items-center gap-1 font-bold hover:text-[var(--text-primary)] cursor-pointer"
                       >
-                        {scope === 'lecture' ? 'Lecture Score' : 'Overall Score'}
+                        {scope === 'lecture'
+                          ? 'Lecture Pts'
+                          : scope === 'course'
+                            ? 'Course Pts'
+                            : 'Cohort Pts'}
                         {sortBy === 'score' && <SortIcon className="h-3 w-3" />}
                       </button>
                     </th>
@@ -434,8 +503,11 @@ export function LeaderboardModal({
                 <tbody className="divide-y divide-[var(--border-subtle)]">
                   {visibleRows.map((row) => {
                     const rank = rankMap.get(row.userId) ?? 0;
-                    const displayScore =
-                      scope === 'lecture' ? row.lecturePoints : row.totalPoints;
+                    const displayScore = getScopePoints(row);
+                    const displayAttended =
+                      scope === 'course'
+                        ? (row.courseLecturesAttended ?? row.lecturesAttended)
+                        : row.lecturesAttended;
                     const isOnline = Boolean(onlineUserIds?.has(row.userId));
                     const isBusy = busyUserId === row.userId;
 
@@ -480,45 +552,49 @@ export function LeaderboardModal({
                                       ? 'bg-emerald-500 ring-2 ring-emerald-500/25'
                                       : 'bg-slate-400'
                                 }`}
-                                title={
-                                  row.isBlocked
-                                    ? 'Blocked'
-                                    : isOnline
-                                      ? 'Online'
-                                      : 'Offline'
-                                }
                               />
                             )}
                             <div className="min-w-0">
-                              <p className="font-semibold truncate">
-                                {row.fullName}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold truncate">
+                                  {row.fullName}
+                                </span>
+                                {(row.currentStreak ?? 0) >= 2 && (
+                                  <span className="inline-flex items-center gap-0.5 rounded-full bg-orange-500/15 px-1.5 py-0.5 text-[10px] font-bold text-orange-700 dark:text-orange-300">
+                                    <Flame className="h-3 w-3" />
+                                    {row.currentStreak}x
+                                  </span>
+                                )}
                                 {row.isCurrentUser && (
-                                  <span className="ml-1.5 rounded bg-[#F59E0B]/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-[#FACC15]">
+                                  <span className="rounded bg-[#F59E0B]/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-[#FACC15]">
                                     You
                                   </span>
                                 )}
                                 {row.isBlocked && (
-                                  <span className="ml-1.5 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300">
+                                  <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300">
                                     Blocked
                                   </span>
                                 )}
+                              </div>
+                              <p className="text-[11px] text-[var(--text-secondary)] truncate">
+                                {[
+                                  row.backgroundStream || null,
+                                  isAdmin && row.email ? row.email : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
                               </p>
-                              {isAdmin && row.email && (
-                                <p className="text-[11px] text-[var(--text-secondary)] truncate">
-                                  {row.email}
-                                </p>
-                              )}
                             </div>
                           </div>
                         </td>
                         <td className="px-3 py-2.5 text-center tabular-nums">
                           <div className="inline-flex flex-col items-center">
                             <span className="font-bold">
-                              {row.lecturesAttended}
-                              {totalLectures > 0 && (
+                              {displayAttended}
+                              {activeDenom > 0 && (
                                 <span className="text-[var(--text-secondary)] font-normal text-xs">
                                   {' '}
-                                  / {totalLectures}
+                                  / {activeDenom}
                                 </span>
                               )}
                             </span>
@@ -542,9 +618,9 @@ export function LeaderboardModal({
                             <span className="font-extrabold text-amber-700 dark:text-[#FACC15]">
                               {displayScore} pts
                             </span>
-                            {scope === 'lecture' && (
+                            {scope !== 'overall' && (
                               <span className="text-[10px] text-[var(--text-secondary)]">
-                                Overall: {row.totalPoints} pts
+                                Cohort: {row.totalPoints} pts
                               </span>
                             )}
                           </div>

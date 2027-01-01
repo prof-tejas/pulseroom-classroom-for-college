@@ -1,5 +1,9 @@
 import { NextResponse } from 'next/server';
-import { getCurrentUserWithProfile } from '@/lib/auth';
+import {
+  canUserEditCourse,
+  canUserEditLibraryItem,
+  requireStaff,
+} from '@/lib/permissions';
 import { createAdminSupabaseClient, isServiceRoleConfigured } from '@/lib/supabase/admin';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import type { LibraryItemType } from '@/types/database';
@@ -12,20 +16,18 @@ const ALLOWED_TYPES: LibraryItemType[] = [
   'embed',
 ];
 
-async function requireAdmin() {
-  const auth = await getCurrentUserWithProfile();
-  if (!auth || auth.profile?.role !== 'admin') return null;
-  return auth;
-}
-
 export async function POST(request: Request) {
-  const auth = await requireAdmin();
+  const auth = await requireStaff();
   if (!auth) {
-    return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+    return NextResponse.json(
+      { error: 'Faculty or admin access required' },
+      { status: 403 }
+    );
   }
 
   const body = (await request.json()) as {
     classroomId?: string;
+    courseId?: string | null;
     tab_name?: string;
     category_tag?: string;
     title?: string;
@@ -50,6 +52,16 @@ export async function POST(request: Request) {
     ? createAdminSupabaseClient()
     : await createServerSupabaseClient();
 
+  if (body.courseId) {
+    const owns = await canUserEditCourse(db, auth.profile, body.courseId);
+    if (!owns) {
+      return NextResponse.json(
+        { error: 'You can only add library items to your own courses.' },
+        { status: 403 }
+      );
+    }
+  }
+
   const { data: existing } = await db
     .from('library_items')
     .select('order_index')
@@ -60,10 +72,12 @@ export async function POST(request: Request) {
   const nextOrder =
     existing && existing.length > 0 ? (existing[0].order_index ?? 0) + 1 : 0;
 
-  const { data: item, error } = await db
+  let { data: item, error } = await db
     .from('library_items')
     .insert({
       classroom_id: body.classroomId,
+      course_id: body.courseId ?? null,
+      owner_id: auth.user.id,
       tab_name: (body.tab_name ?? 'Cheat sheet').trim(),
       category_tag: (body.category_tag ?? 'General').trim(),
       title: body.title.trim(),
@@ -74,25 +88,41 @@ export async function POST(request: Request) {
     .select('*')
     .single();
 
+  if (error && /course_id|owner_id/i.test(error.message)) {
+    ({ data: item, error } = await db
+      .from('library_items')
+      .insert({
+        classroom_id: body.classroomId,
+        tab_name: (body.tab_name ?? 'Cheat sheet').trim(),
+        category_tag: (body.category_tag ?? 'General').trim(),
+        title: body.title.trim(),
+        item_type: body.item_type,
+        content_json: body.content_json ?? {},
+        order_index: nextOrder,
+      })
+      .select('*')
+      .single());
+  }
+
   if (error) {
-    const hint =
-      body.item_type === 'embed' && /check|constraint/i.test(error.message)
-        ? ' Run supabase/migrations/20270101000000_library_embed_and_dynamic_settings.sql on your database first.'
-        : '';
-    return NextResponse.json({ error: `${error.message}${hint}` }, { status: 500 });
+    return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
   return NextResponse.json({ item });
 }
 
 export async function PUT(request: Request) {
-  const auth = await requireAdmin();
+  const auth = await requireStaff();
   if (!auth) {
-    return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+    return NextResponse.json(
+      { error: 'Faculty or admin access required' },
+      { status: 403 }
+    );
   }
 
   const body = (await request.json()) as {
     id?: string;
+    courseId?: string | null;
     tab_name?: string;
     category_tag?: string;
     title?: string;
@@ -108,7 +138,26 @@ export async function PUT(request: Request) {
     ? createAdminSupabaseClient()
     : await createServerSupabaseClient();
 
+  const { data: existingItem } = await db
+    .from('library_items')
+    .select('classroom_id, course_id, owner_id')
+    .eq('id', body.id)
+    .maybeSingle();
+
+  if (!existingItem) {
+    return NextResponse.json({ error: 'Library item not found' }, { status: 404 });
+  }
+
+  const allowed = await canUserEditLibraryItem(db, auth.profile, existingItem);
+  if (!allowed) {
+    return NextResponse.json(
+      { error: 'Only the owning faculty can edit this library item.' },
+      { status: 403 }
+    );
+  }
+
   const patch: Record<string, unknown> = {};
+  if (body.courseId !== undefined) patch.course_id = body.courseId;
   if (typeof body.tab_name === 'string' && body.tab_name.trim()) {
     patch.tab_name = body.tab_name.trim();
   }
@@ -139,20 +188,19 @@ export async function PUT(request: Request) {
     .single();
 
   if (error) {
-    const hint =
-      body.item_type === 'embed' && /check|constraint/i.test(error.message)
-        ? ' Run supabase/migrations/20270101000000_library_embed_and_dynamic_settings.sql on your database first.'
-        : '';
-    return NextResponse.json({ error: `${error.message}${hint}` }, { status: 500 });
+    return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
   return NextResponse.json({ item });
 }
 
 export async function DELETE(request: Request) {
-  const auth = await requireAdmin();
+  const auth = await requireStaff();
   if (!auth) {
-    return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+    return NextResponse.json(
+      { error: 'Faculty or admin access required' },
+      { status: 403 }
+    );
   }
 
   const { searchParams } = new URL(request.url);
@@ -164,6 +212,22 @@ export async function DELETE(request: Request) {
   const db = isServiceRoleConfigured()
     ? createAdminSupabaseClient()
     : await createServerSupabaseClient();
+
+  const { data: existingItem } = await db
+    .from('library_items')
+    .select('classroom_id, course_id, owner_id')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (existingItem) {
+    const allowed = await canUserEditLibraryItem(db, auth.profile, existingItem);
+    if (!allowed) {
+      return NextResponse.json(
+        { error: 'Only the owning faculty can delete this library item.' },
+        { status: 403 }
+      );
+    }
+  }
 
   const { error } = await db.from('library_items').delete().eq('id', id);
   if (error) {

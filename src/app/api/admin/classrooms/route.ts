@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { getCurrentUserWithProfile } from '@/lib/auth';
+import { isSuperAdminRole } from '@/lib/auth';
+import { requireStaff } from '@/lib/permissions';
 import { createAdminSupabaseClient, isServiceRoleConfigured } from '@/lib/supabase/admin';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { getPublicAppSettings, normalizeClassroomSettings } from '@/lib/settings';
@@ -15,23 +16,17 @@ function generateJoinCode(length = 6): string {
   return result;
 }
 
-async function requireAdmin() {
-  const auth = await getCurrentUserWithProfile();
-  if (!auth || auth.profile?.role !== 'admin') {
-    return null;
-  }
-  return auth;
-}
-
 export async function POST(request: Request) {
-  const auth = await requireAdmin();
+  const auth = await requireStaff();
   if (!auth) {
-    return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+    return NextResponse.json({ error: 'Faculty or admin access required' }, { status: 403 });
   }
 
   const body = (await request.json()) as {
     title?: string;
     description?: string;
+    isOpenNep?: boolean;
+    liveConcurrencyMode?: 'single' | 'parallel';
   };
   const title = (body.title ?? '').trim();
   if (!title) {
@@ -57,7 +52,14 @@ export async function POST(request: Request) {
   }
 
   const appSettings = await getPublicAppSettings();
-  const defaultSettings = normalizeClassroomSettings({}, appSettings);
+  const defaultSettings = normalizeClassroomSettings(
+    {
+      isOpenNep: Boolean(body.isOpenNep),
+      liveConcurrencyMode:
+        body.liveConcurrencyMode === 'parallel' ? 'parallel' : 'single',
+    },
+    appSettings
+  );
 
   let { data, error } = await db
     .from('classrooms')
@@ -92,9 +94,9 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
-  const auth = await requireAdmin();
+  const auth = await requireStaff();
   if (!auth) {
-    return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+    return NextResponse.json({ error: 'Faculty or admin access required' }, { status: 403 });
   }
 
   const body = (await request.json()) as {
@@ -117,6 +119,37 @@ export async function PATCH(request: Request) {
   const db = isServiceRoleConfigured()
     ? createAdminSupabaseClient()
     : await createServerSupabaseClient();
+
+  const { data: existingCls } = await db
+    .from('classrooms')
+    .select('id, admin_id')
+    .eq('id', body.id)
+    .maybeSingle();
+
+  if (!existingCls) {
+    return NextResponse.json({ error: 'Classroom not found' }, { status: 404 });
+  }
+
+  // Any faculty working inside the shared classroom may update activeLectureId for their session,
+  // while structural classroom details/settings require classroom owner or Super Admin.
+  const isStructuralChange =
+    typeof body.title === 'string' ||
+    typeof body.description === 'string' ||
+    Boolean(body.regenerateJoinCode) ||
+    typeof body.joinCode === 'string' ||
+    body.settings_json !== undefined;
+
+  if (
+    isStructuralChange &&
+    !isSuperAdminRole(auth.profile.role) &&
+    existingCls.admin_id &&
+    existingCls.admin_id !== auth.user.id
+  ) {
+    return NextResponse.json(
+      { error: 'Only the classroom creator or Super Admin can change cohort settings.' },
+      { status: 403 }
+    );
+  }
 
   const patch: Record<string, unknown> = {};
   if (typeof body.title === 'string' && body.title.trim()) {
@@ -167,19 +200,16 @@ export async function PATCH(request: Request) {
     .single();
 
   if (error) {
-    const hint = /settings_json/i.test(error.message)
-      ? ' Run supabase/migrations/20270101000000_library_embed_and_dynamic_settings.sql on your database first.'
-      : '';
-    return NextResponse.json({ error: `${error.message}${hint}` }, { status: 500 });
+    return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
   return NextResponse.json({ classroom: data });
 }
 
 export async function DELETE(request: Request) {
-  const auth = await requireAdmin();
+  const auth = await requireStaff();
   if (!auth) {
-    return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+    return NextResponse.json({ error: 'Faculty or admin access required' }, { status: 403 });
   }
 
   const { searchParams } = new URL(request.url);
@@ -194,6 +224,22 @@ export async function DELETE(request: Request) {
   const db = isServiceRoleConfigured()
     ? createAdminSupabaseClient()
     : await createServerSupabaseClient();
+
+  const { data: existingCls } = await db
+    .from('classrooms')
+    .select('admin_id')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (
+    !isSuperAdminRole(auth.profile.role) &&
+    existingCls?.admin_id !== auth.user.id
+  ) {
+    return NextResponse.json(
+      { error: 'Only the classroom owner or Super Admin can delete this classroom.' },
+      { status: 403 }
+    );
+  }
 
   const { error } = await db.from('classrooms').delete().eq('id', id);
   if (error) {

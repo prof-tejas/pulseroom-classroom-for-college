@@ -12,6 +12,15 @@ export const DEFAULT_LIBRARY_TABS = [
 
 export const DEFAULT_TIMER_PRESETS = [1, 2, 3, 5];
 
+export const DEFAULT_NEP_STREAMS = [
+  'Engineering / Tech',
+  'Science',
+  'Commerce / Mgmt',
+  'Arts / Humanities',
+  'Design / Media',
+  'Other',
+];
+
 export const DEFAULT_GOOGLE_SITE_VERIFICATION =
   'sSHhnSUSTUgGje_3za4oOlDEzf9tIDLylqjz_zOaDZs';
 
@@ -24,6 +33,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultTimerPresets: DEFAULT_TIMER_PRESETS,
   privacyPolicyMarkdown: '',
   termsMarkdown: '',
+  allowedFacultyDomains: [],
+  defaultNepStreams: DEFAULT_NEP_STREAMS,
 };
 
 export function normalizeStringList(
@@ -70,7 +81,12 @@ export function normalizeClassroomSettings(
     appDefaults?.defaultTimerPresets,
     DEFAULT_TIMER_PRESETS
   );
+  const fallbackStreams = normalizeStringList(
+    appDefaults?.defaultNepStreams,
+    DEFAULT_NEP_STREAMS
+  );
   const rawPoints = Number(obj.defaultBlockPoints);
+  const rawStreakBonus = Number(obj.streakBonusPoints);
 
   return {
     libraryTabs: normalizeStringList(obj.libraryTabs, fallbackTabs),
@@ -91,16 +107,41 @@ export function normalizeClassroomSettings(
       typeof obj.announcementBanner === 'string'
         ? obj.announcementBanner.trim()
         : '',
+    isOpenNep: typeof obj.isOpenNep === 'boolean' ? obj.isOpenNep : false,
+    liveConcurrencyMode:
+      obj.liveConcurrencyMode === 'parallel' ? 'parallel' : 'single',
+    enableStreaks:
+      typeof obj.enableStreaks === 'boolean' ? obj.enableStreaks : true,
+    streakBonusPoints:
+      Number.isFinite(rawStreakBonus) && rawStreakBonus >= 0 && rawStreakBonus <= 50
+        ? Math.round(rawStreakBonus)
+        : 2,
+    showCourseAndOverallLeaderboard:
+      typeof obj.showCourseAndOverallLeaderboard === 'boolean'
+        ? obj.showCourseAndOverallLeaderboard
+        : true,
+    nepStreams: normalizeStringList(obj.nepStreams, fallbackStreams),
   };
 }
 
 export function normalizeAppSettings(raw: unknown): AppSettings {
   const obj =
     raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-  const envContactEmail = (process.env.ADMIN_EMAILS ?? '')
-    .split(',')
-    .map((item) => item.trim())
-    .find(Boolean) ?? '';
+  const envContactEmail =
+    (process.env.ADMIN_EMAILS ?? '')
+      .split(',')
+      .map((item) => item.trim())
+      .find(Boolean) ?? '';
+
+  const rawDomains = Array.isArray(obj.allowedFacultyDomains)
+    ? Array.from(
+        new Set(
+          obj.allowedFacultyDomains
+            .map((d) => (typeof d === 'string' ? d.trim().toLowerCase().replace(/^@/, '') : ''))
+            .filter(Boolean)
+        )
+      )
+    : [];
 
   return {
     appName:
@@ -133,13 +174,14 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
         : '',
     termsMarkdown:
       typeof obj.termsMarkdown === 'string' ? obj.termsMarkdown : '',
+    allowedFacultyDomains: rawDomains,
+    defaultNepStreams: normalizeStringList(
+      obj.defaultNepStreams,
+      DEFAULT_NEP_STREAMS
+    ),
   };
 }
 
-/**
- * Fetches publicly readable global app settings without requiring user cookies.
- * Gracefully falls back to defaults when Supabase is offline or unmigrated.
- */
 export async function getPublicAppSettings(): Promise<AppSettings> {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;

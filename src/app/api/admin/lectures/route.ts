@@ -1,24 +1,30 @@
 import { NextResponse } from 'next/server';
-import { getCurrentUserWithProfile } from '@/lib/auth';
+import {
+  canUserEditCourse,
+  canUserEditLecture,
+  requireStaff,
+} from '@/lib/permissions';
+import { normalizeClassroomSettings } from '@/lib/settings';
 import { createAdminSupabaseClient, isServiceRoleConfigured } from '@/lib/supabase/admin';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
-
-async function requireAdmin() {
-  const auth = await getCurrentUserWithProfile();
-  if (!auth || auth.profile?.role !== 'admin') return null;
-  return auth;
-}
+import type { LectureVisibility } from '@/types/database';
 
 export async function POST(request: Request) {
-  const auth = await requireAdmin();
+  const auth = await requireStaff();
   if (!auth) {
-    return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+    return NextResponse.json(
+      { error: 'Faculty or admin access required' },
+      { status: 403 }
+    );
   }
 
   const body = (await request.json()) as {
     classroomId?: string;
+    courseId?: string | null;
     title?: string;
+    visibility?: LectureVisibility;
   };
+
   if (!body.classroomId || !body.title?.trim()) {
     return NextResponse.json(
       { error: 'classroomId and title are required' },
@@ -29,6 +35,31 @@ export async function POST(request: Request) {
   const db = isServiceRoleConfigured()
     ? createAdminSupabaseClient()
     : await createServerSupabaseClient();
+
+  let courseId = body.courseId ?? null;
+  if (courseId) {
+    const owns = await canUserEditCourse(db, auth.profile, courseId);
+    if (!owns) {
+      return NextResponse.json(
+        { error: 'You can only create lectures inside a course you own.' },
+        { status: 403 }
+      );
+    }
+  } else {
+    // Auto-pick or create the faculty member's course inside this classroom
+    const { data: ownCourse } = await db
+      .from('courses')
+      .select('id')
+      .eq('classroom_id', body.classroomId)
+      .eq('faculty_id', auth.user.id)
+      .order('order_index', { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    if (ownCourse) {
+      courseId = ownCourse.id;
+    }
+  }
 
   const { data: existingLectures } = await db
     .from('lectures')
@@ -41,15 +72,31 @@ export async function POST(request: Request) {
       ? (existingLectures[0].order_index ?? 0) + 1
       : 0;
 
-  const { data: lecture, error } = await db
+  let { data: lecture, error } = await db
     .from('lectures')
     .insert({
       classroom_id: body.classroomId,
+      course_id: courseId,
+      owner_id: auth.user.id,
+      visibility:
+        body.visibility === 'private' ? 'private' : 'faculty_readonly',
       title: body.title.trim(),
       order_index: nextOrder,
     })
     .select('*')
     .single();
+
+  if (error && /course_id|owner_id|visibility/i.test(error.message)) {
+    ({ data: lecture, error } = await db
+      .from('lectures')
+      .insert({
+        classroom_id: body.classroomId,
+        title: body.title.trim(),
+        order_index: nextOrder,
+      })
+      .select('*')
+      .single());
+  }
 
   if (error || !lecture) {
     return NextResponse.json(
@@ -69,21 +116,28 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
-  const auth = await requireAdmin();
+  const auth = await requireStaff();
   if (!auth) {
-    return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+    return NextResponse.json(
+      { error: 'Faculty or admin access required' },
+      { status: 403 }
+    );
   }
 
   const body = (await request.json()) as {
     id?: string;
     classroomId?: string;
+    courseId?: string | null;
     title?: string;
+    visibility?: LectureVisibility;
     is_live?: boolean;
+    active_round?: number;
     current_block_id?: string | null;
     reveal_step?: number;
     reveal_answer?: boolean;
     timer_ends_at?: string | null;
     timer_paused_remaining_ms?: number | null;
+    forceEndOtherClassroomLive?: boolean;
   };
 
   if (!body.id) {
@@ -97,23 +151,106 @@ export async function PATCH(request: Request) {
     ? createAdminSupabaseClient()
     : await createServerSupabaseClient();
 
-  // Enforce single live lecture per classroom
-  if (body.is_live === true && body.classroomId) {
-    await db
+  const { data: existingLecture } = await db
+    .from('lectures')
+    .select('*')
+    .eq('id', body.id)
+    .maybeSingle();
+
+  if (!existingLecture) {
+    return NextResponse.json({ error: 'Lecture not found' }, { status: 404 });
+  }
+
+  const allowed = await canUserEditLecture(db, auth.profile, existingLecture);
+  if (!allowed) {
+    return NextResponse.json(
+      { error: 'View-only peer lecture: only the lecture owner can edit or present it.' },
+      { status: 403 }
+    );
+  }
+
+  const targetClassroomId = body.classroomId || existingLecture.classroom_id;
+
+  // Enforce: one faculty visits only one classroom at a time + single/parallel classroom concurrency
+  if (body.is_live === true) {
+    const { data: otherLive } = await db
       .from('lectures')
-      .update({ is_live: false })
-      .eq('classroom_id', body.classroomId)
-      .neq('id', body.id);
+      .select('id, title, classroom_id')
+      .eq('is_live', true)
+      .eq('owner_id', auth.user.id)
+      .neq('classroom_id', targetClassroomId);
+
+    if (otherLive && otherLive.length > 0) {
+      if (!body.forceEndOtherClassroomLive) {
+        const other = otherLive[0];
+        const { data: otherCls } = await db
+          .from('classrooms')
+          .select('title')
+          .eq('id', other.classroom_id)
+          .maybeSingle();
+
+        return NextResponse.json(
+          {
+            error: `You already have "${other.title}" live in ${otherCls?.title ?? 'another classroom'}.`,
+            conflictOtherClassroom: true,
+            conflictClassroomId: other.classroom_id,
+            conflictClassroomTitle: otherCls?.title ?? 'Another classroom',
+            conflictLectureId: other.id,
+            conflictLectureTitle: other.title,
+          },
+          { status: 409 }
+        );
+      }
+
+      await db
+        .from('lectures')
+        .update({ is_live: false })
+        .in(
+          'id',
+          otherLive.map((l) => l.id)
+        );
+    }
+
+    const { data: cls } = await db
+      .from('classrooms')
+      .select('settings_json')
+      .eq('id', targetClassroomId)
+      .maybeSingle();
+    const settings = normalizeClassroomSettings(cls?.settings_json);
+
+    if (settings.liveConcurrencyMode === 'single') {
+      await db
+        .from('lectures')
+        .update({ is_live: false })
+        .eq('classroom_id', targetClassroomId)
+        .neq('id', body.id);
+    } else if (existingLecture.course_id) {
+      // In parallel mode, end other live lectures only within the SAME course
+      await db
+        .from('lectures')
+        .update({ is_live: false })
+        .eq('course_id', existingLecture.course_id)
+        .neq('id', body.id);
+    }
 
     await db
       .from('classrooms')
       .update({ active_lecture_id: body.id })
-      .eq('id', body.classroomId);
+      .eq('id', targetClassroomId);
   }
 
   const patch: Record<string, unknown> = {};
-  if (typeof body.title === 'string') patch.title = body.title.trim();
+  if (typeof body.title === 'string' && body.title.trim()) {
+    patch.title = body.title.trim();
+  }
+  if (body.courseId !== undefined) patch.course_id = body.courseId;
+  if (body.visibility === 'private' || body.visibility === 'faculty_readonly') {
+    patch.visibility = body.visibility;
+  }
   if (typeof body.is_live === 'boolean') patch.is_live = body.is_live;
+  if (typeof body.active_round === 'number') {
+    patch.active_round = Math.max(1, Math.min(5, body.active_round));
+  }
   if (body.current_block_id !== undefined) {
     patch.current_block_id = body.current_block_id;
   }
@@ -141,9 +278,12 @@ export async function PATCH(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const auth = await requireAdmin();
+  const auth = await requireStaff();
   if (!auth) {
-    return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
+    return NextResponse.json(
+      { error: 'Faculty or admin access required' },
+      { status: 403 }
+    );
   }
 
   const { searchParams } = new URL(request.url);
@@ -158,6 +298,24 @@ export async function DELETE(request: Request) {
   const db = isServiceRoleConfigured()
     ? createAdminSupabaseClient()
     : await createServerSupabaseClient();
+
+  const { data: existingLecture } = await db
+    .from('lectures')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (!existingLecture) {
+    return NextResponse.json({ error: 'Lecture not found' }, { status: 404 });
+  }
+
+  const allowed = await canUserEditLecture(db, auth.profile, existingLecture);
+  if (!allowed) {
+    return NextResponse.json(
+      { error: 'Only the lecture owner can delete this lecture.' },
+      { status: 403 }
+    );
+  }
 
   const { error } = await db.from('lectures').delete().eq('id', id);
   if (error) {

@@ -1,14 +1,17 @@
 import { NextResponse } from 'next/server';
-import { createServerSupabaseClient } from '@/lib/supabase/server';
+import { isStaffRole } from '@/lib/auth';
+import { computeStudentStreak, sanitizeBlockForStudent } from '@/lib/quiz';
 import { createAdminSupabaseClient, isServiceRoleConfigured } from '@/lib/supabase/admin';
-import { sanitizeBlockForStudent } from '@/lib/quiz';
-import type { Lecture, LectureBlock } from '@/types/database';
+import { createServerSupabaseClient } from '@/lib/supabase/server';
+import type { Course, Lecture, LectureBlock, StudentResponse } from '@/types/database';
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ classroomId: string }> }
 ) {
   const { classroomId } = await params;
+  const { searchParams } = new URL(request.url);
+  const preferredLectureId = searchParams.get('lectureId') || null;
 
   const supabase = await createServerSupabaseClient();
   const {
@@ -27,7 +30,7 @@ export async function GET(
     .eq('id', user.id)
     .maybeSingle();
 
-  const isAdmin = profile?.role === 'admin';
+  const staff = isStaffRole(profile?.role);
 
   const { data: membership } = await db
     .from('classroom_members')
@@ -36,16 +39,17 @@ export async function GET(
     .eq('user_id', user.id)
     .maybeSingle();
 
-  if (membership?.is_blocked && !isAdmin) {
+  if (membership?.is_blocked && !staff) {
     return NextResponse.json({ blocked: true }, { status: 403 });
   }
 
-  if (!membership && !isAdmin) {
+  if (!membership && !staff) {
     return NextResponse.json({ error: 'Not enrolled' }, { status: 403 });
   }
 
   const [
     { data: classroom },
+    coursesRes,
     { data: lectures },
     { data: libraryItems },
     { data: responses },
@@ -53,6 +57,11 @@ export async function GET(
     { data: checklistProgress },
   ] = await Promise.all([
     db.from('classrooms').select('*').eq('id', classroomId).maybeSingle(),
+    db
+      .from('courses')
+      .select('*, faculty_profile:profiles(id, full_name, email)')
+      .eq('classroom_id', classroomId)
+      .order('order_index', { ascending: true }),
     db
       .from('lectures')
       .select('*')
@@ -85,14 +94,19 @@ export async function GET(
   }
 
   const typedLectures = (lectures ?? []) as Lecture[];
+  const typedCourses = coursesRes.error ? [] : ((coursesRes.data ?? []) as Course[]);
+  const liveLectures = typedLectures.filter((l) => l.is_live);
+
   const activeLecture =
-    typedLectures.find((l) => l.is_live) ??
+    (preferredLectureId
+      ? typedLectures.find((l) => l.id === preferredLectureId)
+      : null) ??
+    liveLectures[0] ??
     typedLectures.find((l) => l.id === classroom.active_lecture_id) ??
     typedLectures[0] ??
     null;
 
-  // Record live lecture attendance for active non-admin students (graceful if table unmigrated)
-  if (!isAdmin && activeLecture?.is_live && membership && !membership.is_blocked) {
+  if (!staff && activeLecture?.is_live && membership && !membership.is_blocked) {
     try {
       await db.from('lecture_attendance').upsert(
         {
@@ -104,13 +118,15 @@ export async function GET(
         { onConflict: 'lecture_id,user_id' }
       );
     } catch {
-      // Ignore if lecture_attendance table is not migrated yet
+      // Ignore if unmigrated
     }
   }
 
-  const answeredBlockIds = new Set(
-    (responses ?? []).map((r: { block_id: string }) => r.block_id)
+  const typedResponses = (responses ?? []) as StudentResponse[];
+  const answeredKeys = new Set(
+    typedResponses.map((r) => `${r.block_id}:${r.round_number ?? 1}`)
   );
+  const answeredAnyRound = new Set(typedResponses.map((r) => r.block_id));
 
   const lectureIds = typedLectures.map((l) => l.id);
   let sanitizedBlocks: LectureBlock[] = [];
@@ -122,25 +138,30 @@ export async function GET(
       .order('order_index', { ascending: true });
 
     sanitizedBlocks = ((rawBlocks ?? []) as LectureBlock[]).map((b) => {
-      if (isAdmin) return b;
+      if (staff) return b;
+      const lec = typedLectures.find((l) => l.id === b.lecture_id);
+      const activeRound = lec?.active_round ?? 1;
       const isCurrentLiveBlock =
         activeLecture?.id === b.lecture_id &&
         activeLecture?.current_block_id === b.id;
       const canReveal = isCurrentLiveBlock
         ? Boolean(activeLecture?.reveal_answer)
-        : answeredBlockIds.has(b.id);
+        : answeredKeys.has(`${b.id}:${activeRound}`) || answeredAnyRound.has(b.id);
       return sanitizeBlockForStudent(b, canReveal);
     });
   }
 
   return NextResponse.json({
     classroom,
+    courses: typedCourses,
     lectures: typedLectures,
+    liveLectures,
     activeLecture,
     blocks: sanitizedBlocks,
     libraryItems: libraryItems ?? [],
-    responses: responses ?? [],
+    responses: typedResponses,
     notes: notes ?? [],
     checklistProgress: checklistProgress ?? [],
+    streakCount: computeStudentStreak(typedResponses),
   });
 }

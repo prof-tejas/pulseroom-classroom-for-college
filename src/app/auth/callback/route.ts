@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
-import { needsOnboarding, syncUserProfileAndRole } from '@/lib/auth';
+import { isStaffRole, needsOnboarding, syncUserProfileAndRole } from '@/lib/auth';
 
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
@@ -23,7 +23,7 @@ export async function GET(request: Request) {
       if (safeNext) {
         return NextResponse.redirect(`${origin}${safeNext}`);
       }
-      if (profile?.role === 'admin') {
+      if (isStaffRole(profile?.role)) {
         return NextResponse.redirect(`${origin}/admin`);
       }
       return NextResponse.redirect(`${origin}/`);

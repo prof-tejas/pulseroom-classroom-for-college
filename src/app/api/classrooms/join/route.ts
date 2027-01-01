@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { createAdminSupabaseClient, isServiceRoleConfigured } from '@/lib/supabase/admin';
 import { needsOnboarding, syncUserProfileAndRole } from '@/lib/auth';
+import { normalizeClassroomSettings } from '@/lib/settings';
 
 export async function POST(request: Request) {
   try {
@@ -22,9 +23,82 @@ export async function POST(request: Request) {
       );
     }
 
-    const body = (await request.json()) as { joinCode?: string };
-    const code = (body.joinCode ?? '').trim().toUpperCase();
+    const body = (await request.json()) as {
+      joinCode?: string;
+      openClassroomId?: string;
+    };
 
+    // Open NEP 1-tap enrollment
+    if (body.openClassroomId) {
+      if (isServiceRoleConfigured()) {
+        const adminDb = createAdminSupabaseClient();
+        const { data: classroom } = await adminDb
+          .from('classrooms')
+          .select('id, title, settings_json')
+          .eq('id', body.openClassroomId)
+          .maybeSingle();
+
+        if (!classroom) {
+          return NextResponse.json({ error: 'Classroom not found.' }, { status: 404 });
+        }
+
+        const settings = normalizeClassroomSettings(classroom.settings_json);
+        if (!settings.isOpenNep) {
+          return NextResponse.json(
+            { error: 'This classroom requires a join code.' },
+            { status: 403 }
+          );
+        }
+
+        const { data: existing } = await adminDb
+          .from('classroom_members')
+          .select('id, is_blocked')
+          .eq('classroom_id', classroom.id)
+          .eq('user_id', user.id)
+          .maybeSingle();
+
+        if (existing?.is_blocked) {
+          return NextResponse.json(
+            {
+              error: 'You have been removed from this classroom.',
+              blocked: true,
+              classroomId: classroom.id,
+            },
+            { status: 403 }
+          );
+        }
+
+        if (!existing) {
+          await adminDb.from('classroom_members').insert({
+            classroom_id: classroom.id,
+            user_id: user.id,
+            is_blocked: false,
+          });
+        }
+
+        return NextResponse.json({
+          classroomId: classroom.id,
+          title: classroom.title,
+        });
+      }
+
+      const { data: rpcData, error: rpcErr } = await supabase.rpc(
+        'join_open_nep_classroom',
+        { p_classroom_id: body.openClassroomId }
+      );
+
+      if (rpcErr) {
+        return NextResponse.json({ error: rpcErr.message }, { status: 403 });
+      }
+      const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+      return NextResponse.json({
+        classroomId: row?.classroom_id,
+        title: row?.title,
+      });
+    }
+
+    // Traditional Join Code enrollment
+    const code = (body.joinCode ?? '').trim().toUpperCase();
     if (!code || code.length < 4) {
       return NextResponse.json(
         { error: 'Enter a valid 6-character classroom join code.' },
@@ -90,7 +164,6 @@ export async function POST(request: Request) {
       });
     }
 
-    // Fallback via SECURITY DEFINER RPC
     const { data: rpcData, error: rpcErr } = await supabase.rpc(
       'join_classroom_by_code',
       { p_join_code: code }
