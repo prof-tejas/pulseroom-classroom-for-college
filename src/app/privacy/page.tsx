@@ -1,27 +1,36 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { LegalPageShell } from '@/components/LegalPageShell';
+import { MarkdownRenderer } from '@/components/MarkdownRenderer';
+import { getPublicAppSettings } from '@/lib/settings';
 
-export const metadata: Metadata = {
-  title: 'Privacy Policy · PulseRoom',
-  description:
-    'Public Privacy Policy for PulseRoom interactive classroom web application.',
-};
+export const dynamic = 'force-dynamic';
 
-export default function PrivacyPolicyPage() {
-  const contactEmail =
-    (process.env.ADMIN_EMAILS ?? '')
-      .split(',')
-      .map((item) => item.trim())
-      .find(Boolean) ?? null;
+export async function generateMetadata(): Promise<Metadata> {
+  const settings = await getPublicAppSettings();
+  return {
+    title: `Privacy Policy · ${settings.appName}`,
+    description: `Public Privacy Policy for ${settings.appName} interactive classroom web application.`,
+  };
+}
+
+export default async function PrivacyPolicyPage() {
+  const settings = await getPublicAppSettings();
+  const contactEmail = settings.contactEmail || null;
 
   return (
     <LegalPageShell
       title="Privacy Policy"
-      subtitle="How PulseRoom collects, uses, and protects your classroom account and participation data."
+      subtitle={`How ${settings.appName} collects, uses, and protects your classroom account and participation data.`}
       lastUpdated="January 1, 2027"
       activePage="privacy"
+      appName={settings.appName}
+      tagline={settings.tagline}
     >
+      {settings.privacyPolicyMarkdown.trim() ? (
+        <MarkdownRenderer content={settings.privacyPolicyMarkdown} />
+      ) : (
+        <>
       <section className="space-y-2">
         <h2 className="text-lg font-semibold">1. Overview</h2>
         <p className="text-[var(--text-secondary)]">
@@ -149,7 +158,7 @@ export default function PrivacyPolicyPage() {
       <section className="space-y-2">
         <h2 className="text-lg font-semibold">6. Contact</h2>
         <p className="text-[var(--text-secondary)]">
-          For privacy questions or data removal requests regarding PulseRoom,
+          For privacy questions or data removal requests regarding {settings.appName},
           please contact the site administrator
           {contactEmail ? (
             <>
@@ -166,6 +175,8 @@ export default function PrivacyPolicyPage() {
           .
         </p>
       </section>
+        </>
+      )}
     </LegalPageShell>
   );
 }

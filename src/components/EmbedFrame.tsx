@@ -16,9 +16,11 @@ function isSafeHttpUrl(url: string | undefined): boolean {
 export function EmbedFrame({
   data,
   title,
+  containerClassName = 'bg-[#0F172A] dark:bg-black',
 }: {
   data: EmbedBlockData;
   title: string;
+  containerClassName?: string;
 }) {
   const height = data.height && data.height >= 220 ? data.height : 420;
 
@@ -59,7 +61,9 @@ export function EmbedFrame({
   }
 
   return (
-    <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[#0F172A] dark:bg-black">
+    <div
+      className={`overflow-hidden rounded-xl border border-[var(--border-subtle)] ${containerClassName}`}
+    >
       <iframe
         title={title}
         srcDoc={data.html ?? '<html><body></body></html>'}

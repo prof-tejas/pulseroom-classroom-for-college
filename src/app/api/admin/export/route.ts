@@ -35,6 +35,7 @@ export async function GET(request: Request) {
     { data: members },
     { data: lectures },
     { data: responses },
+    attendanceResult,
   ] = await Promise.all([
     db.from('classrooms').select('*').eq('id', classroomId).maybeSingle(),
     db
@@ -51,13 +52,34 @@ export async function GET(request: Request) {
       .from('student_responses')
       .select('user_id, lecture_id, points_awarded')
       .eq('classroom_id', classroomId),
+    db
+      .from('lecture_attendance')
+      .select('user_id, lecture_id')
+      .eq('classroom_id', classroomId),
   ]);
 
   const lectureList = lectures ?? [];
   const scoreMap = new Map<string, Map<string, number>>();
   const totalMap = new Map<string, number>();
+  const attendedMap = new Map<string, Set<string>>();
+
+  const markAttended = (userId: string, lectureId: string) => {
+    let set = attendedMap.get(userId);
+    if (!set) {
+      set = new Set();
+      attendedMap.set(userId, set);
+    }
+    set.add(lectureId);
+  };
+
+  if (!attendanceResult.error && attendanceResult.data) {
+    for (const a of attendanceResult.data) {
+      markAttended(a.user_id, a.lecture_id);
+    }
+  }
 
   for (const r of responses ?? []) {
+    markAttended(r.user_id, r.lecture_id);
     totalMap.set(r.user_id, (totalMap.get(r.user_id) ?? 0) + (r.points_awarded ?? 0));
     let perLec = scoreMap.get(r.user_id);
     if (!perLec) {
@@ -73,6 +95,7 @@ export async function GET(request: Request) {
     'Email',
     'Status',
     'Joined At',
+    'Lectures Attended',
     'Total Points',
     ...lectureList.map((l) => `${l.title} (pts)`),
   ];
@@ -90,6 +113,7 @@ export async function GET(request: Request) {
       prof?.email ?? '',
       m.is_blocked ? 'Blocked' : 'Active',
       m.joined_at,
+      attendedMap.get(m.user_id)?.size ?? 0,
       totalMap.get(m.user_id) ?? 0,
       ...lectureList.map((l) => perLec?.get(l.id) ?? 0),
     ]

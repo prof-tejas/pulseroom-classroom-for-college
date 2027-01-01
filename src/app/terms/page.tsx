@@ -1,27 +1,36 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { LegalPageShell } from '@/components/LegalPageShell';
+import { MarkdownRenderer } from '@/components/MarkdownRenderer';
+import { getPublicAppSettings } from '@/lib/settings';
 
-export const metadata: Metadata = {
-  title: 'Terms of Service · PulseRoom',
-  description:
-    'Public Terms of Service for PulseRoom interactive classroom web application.',
-};
+export const dynamic = 'force-dynamic';
 
-export default function TermsOfServicePage() {
-  const contactEmail =
-    (process.env.ADMIN_EMAILS ?? '')
-      .split(',')
-      .map((item) => item.trim())
-      .find(Boolean) ?? null;
+export async function generateMetadata(): Promise<Metadata> {
+  const settings = await getPublicAppSettings();
+  return {
+    title: `Terms of Service · ${settings.appName}`,
+    description: `Public Terms of Service for ${settings.appName} interactive classroom web application.`,
+  };
+}
+
+export default async function TermsOfServicePage() {
+  const settings = await getPublicAppSettings();
+  const contactEmail = settings.contactEmail || null;
 
   return (
     <LegalPageShell
       title="Terms of Service"
-      subtitle="Guidelines and conditions for using PulseRoom as a student or instructor."
+      subtitle={`Guidelines and conditions for using ${settings.appName} as a student or instructor.`}
       lastUpdated="January 1, 2027"
       activePage="terms"
+      appName={settings.appName}
+      tagline={settings.tagline}
     >
+      {settings.termsMarkdown.trim() ? (
+        <MarkdownRenderer content={settings.termsMarkdown} />
+      ) : (
+        <>
       <section className="space-y-2">
         <h2 className="text-lg font-semibold">1. Acceptance of Terms</h2>
         <p className="text-[var(--text-secondary)]">
@@ -132,6 +141,8 @@ export default function TermsOfServicePage() {
           .
         </p>
       </section>
+        </>
+      )}
     </LegalPageShell>
   );
 }

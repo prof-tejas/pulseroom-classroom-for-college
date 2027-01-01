@@ -17,12 +17,17 @@ import {
   Zap,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import { normalizeClassroomSettings } from '@/lib/settings';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { CountdownPill } from '@/components/CountdownPill';
 import { BlockPlayer } from '@/components/BlockPlayer';
 import { LibraryView } from '@/components/LibraryView';
 import { MeTabView } from '@/components/MeTabView';
 import { RemovedScreen } from '@/components/RemovedScreen';
+import {
+  LeaderboardModal,
+  type LeaderboardScope,
+} from '@/components/LeaderboardModal';
 import type {
   AnswerJson,
   Classroom,
@@ -83,6 +88,15 @@ export function StudentClassroomShell({
   const [mobileOutlineOpen, setMobileOutlineOpen] = useState(false);
   const [isTimerExpired, setIsTimerExpired] = useState(false);
   const [sessionToken, setSessionToken] = useState(0);
+  const [leaderboardOpen, setLeaderboardOpen] = useState(false);
+  const [leaderboardScope, setLeaderboardScope] =
+    useState<LeaderboardScope>('overall');
+  const [leaderboardRefreshKey, setLeaderboardRefreshKey] = useState(0);
+
+  const classroomSettings = useMemo(
+    () => normalizeClassroomSettings(classroom.settings_json),
+    [classroom.settings_json]
+  );
 
   // `null` means follow live slide pushed by instructor
   const [manualBlockId, setManualBlockId] = useState<string | null>(null);
@@ -354,6 +368,7 @@ export function StudentClassroomShell({
       }
       return [data.response!, ...prev];
     });
+    setLeaderboardRefreshKey((k) => k + 1);
   };
 
   const handleToggleChecklistItem = async (
@@ -454,15 +469,30 @@ export function StudentClassroomShell({
           />
         </div>
 
-        {/* Right: Points Pill, Theme Toggle, Name, Logout */}
+        {/* Right: Points Pill / Leaderboard, Theme Toggle, Name, Logout */}
         <div className="flex items-center gap-2 shrink-0">
-          <span
-            className="inline-flex items-center gap-1 rounded-full bg-[#F59E0B] dark:bg-[#FACC15] px-2.5 sm:px-3 py-1 text-xs font-extrabold text-[#0F172A] shadow-xs"
-            title="Your cumulative classroom points"
-          >
-            <Trophy className="h-3.5 w-3.5" />
-            {totalPoints} pts
-          </span>
+          {classroomSettings.showLeaderboardToStudents ? (
+            <button
+              type="button"
+              onClick={() => {
+                setLeaderboardScope('overall');
+                setLeaderboardOpen(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-full bg-[#F59E0B] dark:bg-[#FACC15] px-2.5 sm:px-3 py-1 text-xs font-extrabold text-[#0F172A] shadow-xs hover:opacity-90 cursor-pointer"
+              title="View classroom leaderboard"
+            >
+              <Trophy className="h-3.5 w-3.5" />
+              {totalPoints} pts
+            </button>
+          ) : (
+            <span
+              className="inline-flex items-center gap-1 rounded-full bg-[#F59E0B] dark:bg-[#FACC15] px-2.5 sm:px-3 py-1 text-xs font-extrabold text-[#0F172A] shadow-xs"
+              title="Your cumulative classroom points"
+            >
+              <Trophy className="h-3.5 w-3.5" />
+              {totalPoints} pts
+            </span>
+          )}
 
           <ThemeToggle />
 
@@ -590,7 +620,12 @@ export function StudentClassroomShell({
         </aside>
 
         {/* MAIN TAB CONTENT */}
-        <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 max-w-4xl mx-auto w-full">
+        <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 max-w-4xl mx-auto w-full space-y-4">
+          {classroomSettings.announcementBanner && (
+            <div className="rounded-xl border border-[#F59E0B]/60 bg-[#F59E0B]/15 dark:border-[#FACC15]/50 dark:bg-[#FACC15]/10 px-4 py-2.5 text-xs sm:text-sm font-medium text-[var(--text-primary)]">
+              {classroomSettings.announcementBanner}
+            </div>
+          )}
           {activeTab === 'live' && (
             <div className="space-y-4">
               {!activeLecture || !activeLecture.is_live ? (
@@ -682,33 +717,63 @@ export function StudentClassroomShell({
             <LibraryView
               items={libraryItems}
               checklistProgress={checklistProgress}
+              configuredTabs={classroomSettings.libraryTabs}
               onToggleChecklistItem={handleToggleChecklistItem}
             />
           )}
 
           {activeTab === 'me' && (
-            <MeTabView
-              classroomId={classroom.id}
-              lectures={lectures}
-              blocks={blocks}
-              activeLectureId={activeLecture?.id ?? null}
-              notes={notes}
-              responses={responses}
-              totalPoints={totalPoints}
-              onNoteSaved={(savedNote) => {
-                setNotes((prev) => {
-                  const idx = prev.findIndex(
-                    (n) => n.lecture_id === savedNote.lecture_id
-                  );
-                  if (idx >= 0) {
-                    const copy = [...prev];
-                    copy[idx] = savedNote;
-                    return copy;
-                  }
-                  return [...prev, savedNote];
-                });
-              }}
-            />
+            <div className="space-y-4">
+              {classroomSettings.showLeaderboardToStudents && (
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={!activeLecture}
+                    onClick={() => {
+                      setLeaderboardScope('lecture');
+                      setLeaderboardOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] px-3.5 py-2 text-xs font-bold hover:border-[#F59E0B] disabled:opacity-40 cursor-pointer"
+                  >
+                    <Trophy className="h-3.5 w-3.5 text-[#F59E0B] dark:text-[#FACC15]" />
+                    Lecture Leaderboard
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLeaderboardScope('overall');
+                      setLeaderboardOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--primary-btn)] px-3.5 py-2 text-xs font-bold text-[var(--primary-btn-text)] cursor-pointer"
+                  >
+                    <Trophy className="h-3.5 w-3.5" />
+                    Overall Leaderboard
+                  </button>
+                </div>
+              )}
+              <MeTabView
+                classroomId={classroom.id}
+                lectures={lectures}
+                blocks={blocks}
+                activeLectureId={activeLecture?.id ?? null}
+                notes={notes}
+                responses={responses}
+                totalPoints={totalPoints}
+                onNoteSaved={(savedNote) => {
+                  setNotes((prev) => {
+                    const idx = prev.findIndex(
+                      (n) => n.lecture_id === savedNote.lecture_id
+                    );
+                    if (idx >= 0) {
+                      const copy = [...prev];
+                      copy[idx] = savedNote;
+                      return copy;
+                    }
+                    return [...prev, savedNote];
+                  });
+                }}
+              />
+            </div>
           )}
         </main>
       </div>
@@ -748,6 +813,21 @@ export function StudentClassroomShell({
           );
         })}
       </nav>
+
+      {classroomSettings.showLeaderboardToStudents && (
+        <LeaderboardModal
+          open={leaderboardOpen}
+          onClose={() => setLeaderboardOpen(false)}
+          classroomId={classroom.id}
+          classroomTitle={classroom.title}
+          scope={leaderboardScope}
+          onScopeChange={setLeaderboardScope}
+          lectureId={activeLecture?.id ?? null}
+          lectureTitle={activeLecture?.title ?? null}
+          isAdmin={false}
+          refreshKey={leaderboardRefreshKey}
+        />
+      )}
     </div>
   );
 }

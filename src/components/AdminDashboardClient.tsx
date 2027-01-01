@@ -13,6 +13,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Settings,
   Shield,
   Sparkles,
   Trash2,
@@ -21,7 +22,8 @@ import {
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { ThemeToggle } from '@/components/ThemeToggle';
-import type { Profile } from '@/types/database';
+import { AdminSiteSettingsModal } from '@/components/AdminSiteSettingsModal';
+import type { AppSettings, Profile } from '@/types/database';
 
 export interface AdminClassroomSummary {
   id: string;
@@ -36,15 +38,20 @@ export interface AdminClassroomSummary {
 interface AdminDashboardClientProps {
   profile: Profile;
   initialClassrooms: AdminClassroomSummary[];
+  initialSiteSettings: AppSettings;
 }
 
 export function AdminDashboardClient({
   profile,
   initialClassrooms,
+  initialSiteSettings,
 }: AdminDashboardClientProps) {
   const router = useRouter();
   const [classrooms, setClassrooms] =
     useState<AdminClassroomSummary[]>(initialClassrooms);
+  const [siteSettings, setSiteSettings] =
+    useState<AppSettings>(initialSiteSettings);
+  const [siteSettingsOpen, setSiteSettingsOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [creating, setCreating] = useState(false);
@@ -164,14 +171,22 @@ export function AdminDashboardClient({
       <header className="sticky top-0 z-30 h-14 bg-[var(--topbar)] text-[var(--topbar-text)] border-b border-white/10 px-4 sm:px-6 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#F59E0B] text-[#0F172A] font-extrabold text-sm">
-            P
+            {siteSettings.appName.charAt(0).toUpperCase() || 'P'}
           </span>
           <span className="font-semibold tracking-tight truncate">
-            PulseRoom · Instructor Studio
+            {siteSettings.appName} · Instructor Studio
           </span>
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3">
+          <button
+            type="button"
+            onClick={() => setSiteSettingsOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#F59E0B]/50 bg-[#F59E0B]/15 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-[#F59E0B]/25 cursor-pointer"
+          >
+            <Settings className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Site Settings</span>
+          </button>
           <Link
             href="/"
             className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20"
@@ -393,6 +408,13 @@ export function AdminDashboardClient({
           )}
         </section>
       </main>
+
+      <AdminSiteSettingsModal
+        open={siteSettingsOpen}
+        onClose={() => setSiteSettingsOpen(false)}
+        initialSettings={siteSettings}
+        onSettingsUpdated={(updated) => setSiteSettings(updated)}
+      />
     </div>
   );
 }

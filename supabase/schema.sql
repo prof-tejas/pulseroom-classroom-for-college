@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS public.classrooms (
   join_code TEXT NOT NULL UNIQUE,
   admin_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
   active_lecture_id UUID,
+  settings_json JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -124,12 +125,32 @@ CREATE TABLE IF NOT EXISTS public.library_items (
   category_tag TEXT NOT NULL DEFAULT 'General',
   title TEXT NOT NULL,
   item_type TEXT NOT NULL CHECK (
-    item_type IN ('accordion', 'checklist', 'table', 'glossary')
+    item_type IN ('accordion', 'checklist', 'table', 'glossary', 'embed')
   ),
   content_json JSONB NOT NULL DEFAULT '{}'::jsonb,
   order_index INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS public.lecture_attendance (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  classroom_id UUID NOT NULL REFERENCES public.classrooms(id) ON DELETE CASCADE,
+  lecture_id UUID NOT NULL REFERENCES public.lectures(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (lecture_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS public.app_settings (
+  id TEXT PRIMARY KEY DEFAULT 'default' CHECK (id = 'default'),
+  settings_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+INSERT INTO public.app_settings (id, settings_json)
+VALUES ('default', '{}'::jsonb)
+ON CONFLICT (id) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS public.student_notes (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -171,6 +192,9 @@ CREATE INDEX IF NOT EXISTS idx_student_notes_lookup ON public.student_notes(clas
 CREATE INDEX IF NOT EXISTS idx_student_notes_lecture_id ON public.student_notes(lecture_id);
 CREATE INDEX IF NOT EXISTS idx_student_notes_user_id ON public.student_notes(user_id);
 CREATE INDEX IF NOT EXISTS idx_checklist_progress_user ON public.student_checklist_progress(user_id);
+CREATE INDEX IF NOT EXISTS idx_lecture_attendance_classroom ON public.lecture_attendance(classroom_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_lecture_attendance_lecture ON public.lecture_attendance(lecture_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_lecture_attendance_user ON public.lecture_attendance(user_id);
 
 -- -----------------------------------------------------------------------------
 -- 3. HELPER FUNCTIONS & TRIGGERS
@@ -321,6 +345,103 @@ $$;
 REVOKE ALL ON FUNCTION public.join_classroom_by_code(TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.join_classroom_by_code(TEXT) TO authenticated;
 
+-- Classroom leaderboard RPC (returns safe public rankings for students, full rows for admins)
+CREATE OR REPLACE FUNCTION public.get_classroom_leaderboard(
+  p_classroom_id UUID,
+  p_lecture_id UUID DEFAULT NULL
+)
+RETURNS TABLE (
+  user_id UUID,
+  full_name TEXT,
+  roll_number TEXT,
+  email TEXT,
+  is_blocked BOOLEAN,
+  total_points INTEGER,
+  lecture_points INTEGER,
+  lectures_attended INTEGER,
+  attended_current_lecture BOOLEAN,
+  current_lecture_answered INTEGER
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_user_id UUID := (SELECT auth.uid());
+  v_is_admin BOOLEAN := private.is_admin();
+  v_show_to_students BOOLEAN := true;
+BEGIN
+  IF v_user_id IS NULL THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+
+  IF NOT v_is_admin THEN
+    IF NOT private.is_active_member(p_classroom_id) THEN
+      RAISE EXCEPTION 'Not authorized to view this classroom leaderboard';
+    END IF;
+
+    SELECT COALESCE((c.settings_json->>'showLeaderboardToStudents')::boolean, true)
+    INTO v_show_to_students
+    FROM public.classrooms c
+    WHERE c.id = p_classroom_id;
+
+    IF NOT COALESCE(v_show_to_students, true) THEN
+      RAISE EXCEPTION 'Leaderboard is hidden by the instructor';
+    END IF;
+  END IF;
+
+  RETURN QUERY
+  WITH attendance_union AS (
+    SELECT la.user_id, la.lecture_id
+    FROM public.lecture_attendance la
+    WHERE la.classroom_id = p_classroom_id
+    UNION
+    SELECT sr.user_id, sr.lecture_id
+    FROM public.student_responses sr
+    WHERE sr.classroom_id = p_classroom_id
+  ),
+  att_counts AS (
+    SELECT
+      au.user_id,
+      COUNT(DISTINCT au.lecture_id)::INTEGER AS lectures_attended,
+      BOOL_OR(p_lecture_id IS NOT NULL AND au.lecture_id = p_lecture_id) AS attended_current_lecture
+    FROM attendance_union au
+    GROUP BY au.user_id
+  ),
+  score_counts AS (
+    SELECT
+      sr.user_id,
+      COALESCE(SUM(sr.points_awarded), 0)::INTEGER AS total_points,
+      COALESCE(SUM(CASE WHEN p_lecture_id IS NOT NULL AND sr.lecture_id = p_lecture_id THEN sr.points_awarded ELSE 0 END), 0)::INTEGER AS lecture_points,
+      COALESCE(COUNT(*) FILTER (WHERE p_lecture_id IS NOT NULL AND sr.lecture_id = p_lecture_id), 0)::INTEGER AS current_lecture_answered
+    FROM public.student_responses sr
+    WHERE sr.classroom_id = p_classroom_id
+    GROUP BY sr.user_id
+  )
+  SELECT
+    cm.user_id,
+    COALESCE(p.full_name, '')::TEXT AS full_name,
+    COALESCE(p.roll_number, '')::TEXT AS roll_number,
+    CASE WHEN v_is_admin THEN COALESCE(p.email, '')::TEXT ELSE ''::TEXT END AS email,
+    cm.is_blocked,
+    COALESCE(sc.total_points, 0)::INTEGER AS total_points,
+    COALESCE(sc.lecture_points, 0)::INTEGER AS lecture_points,
+    COALESCE(ac.lectures_attended, 0)::INTEGER AS lectures_attended,
+    COALESCE(ac.attended_current_lecture, false)::BOOLEAN AS attended_current_lecture,
+    COALESCE(sc.current_lecture_answered, 0)::INTEGER AS current_lecture_answered
+  FROM public.classroom_members cm
+  JOIN public.profiles p ON p.id = cm.user_id
+  LEFT JOIN att_counts ac ON ac.user_id = cm.user_id
+  LEFT JOIN score_counts sc ON sc.user_id = cm.user_id
+  WHERE cm.classroom_id = p_classroom_id
+    AND (v_is_admin OR cm.is_blocked = false);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_classroom_leaderboard(UUID, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_classroom_leaderboard(UUID, UUID) TO authenticated;
+
 -- -----------------------------------------------------------------------------
 -- 4. ROW-LEVEL SECURITY (RLS)
 -- -----------------------------------------------------------------------------
@@ -334,6 +455,8 @@ ALTER TABLE public.student_responses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.library_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.student_notes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.student_checklist_progress ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.lecture_attendance ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
 
 -- profiles
 DROP POLICY IF EXISTS "Profiles: self or admin read" ON public.profiles;
@@ -608,6 +731,64 @@ CREATE POLICY "Checklist progress: self active member delete"
     )
   );
 
+-- lecture_attendance
+DROP POLICY IF EXISTS "Lecture attendance: self or admin select" ON public.lecture_attendance;
+CREATE POLICY "Lecture attendance: self or admin select"
+  ON public.lecture_attendance FOR SELECT
+  TO authenticated
+  USING (
+    (SELECT private.is_admin())
+    OR ((SELECT auth.uid()) = user_id AND (SELECT private.is_active_member(classroom_id)))
+  );
+
+DROP POLICY IF EXISTS "Lecture attendance: self active member insert" ON public.lecture_attendance;
+CREATE POLICY "Lecture attendance: self active member insert"
+  ON public.lecture_attendance FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    (SELECT auth.uid()) = user_id
+    AND (SELECT private.is_active_member(classroom_id))
+  );
+
+DROP POLICY IF EXISTS "Lecture attendance: self active member update" ON public.lecture_attendance;
+CREATE POLICY "Lecture attendance: self active member update"
+  ON public.lecture_attendance FOR UPDATE
+  TO authenticated
+  USING ((SELECT auth.uid()) = user_id AND (SELECT private.is_active_member(classroom_id)))
+  WITH CHECK ((SELECT auth.uid()) = user_id AND (SELECT private.is_active_member(classroom_id)));
+
+DROP POLICY IF EXISTS "Lecture attendance: admin delete" ON public.lecture_attendance;
+CREATE POLICY "Lecture attendance: admin delete"
+  ON public.lecture_attendance FOR DELETE
+  TO authenticated
+  USING ((SELECT private.is_admin()));
+
+-- app_settings (publicly readable site branding, legal text & verification meta; admin-writable only)
+DROP POLICY IF EXISTS "App settings: public read" ON public.app_settings;
+CREATE POLICY "App settings: public read"
+  ON public.app_settings FOR SELECT
+  TO anon, authenticated
+  USING (true);
+
+DROP POLICY IF EXISTS "App settings: admin insert" ON public.app_settings;
+CREATE POLICY "App settings: admin insert"
+  ON public.app_settings FOR INSERT
+  TO authenticated
+  WITH CHECK ((SELECT private.is_admin()));
+
+DROP POLICY IF EXISTS "App settings: admin update" ON public.app_settings;
+CREATE POLICY "App settings: admin update"
+  ON public.app_settings FOR UPDATE
+  TO authenticated
+  USING ((SELECT private.is_admin()))
+  WITH CHECK ((SELECT private.is_admin()));
+
+DROP POLICY IF EXISTS "App settings: admin delete" ON public.app_settings;
+CREATE POLICY "App settings: admin delete"
+  ON public.app_settings FOR DELETE
+  TO authenticated
+  USING ((SELECT private.is_admin()));
+
 -- -----------------------------------------------------------------------------
 -- 5. SUPABASE REALTIME PUBLICATION & REPLICA IDENTITY
 -- -----------------------------------------------------------------------------
@@ -618,6 +799,8 @@ ALTER TABLE public.lectures REPLICA IDENTITY FULL;
 ALTER TABLE public.lecture_blocks REPLICA IDENTITY FULL;
 ALTER TABLE public.student_responses REPLICA IDENTITY FULL;
 ALTER TABLE public.library_items REPLICA IDENTITY FULL;
+ALTER TABLE public.lecture_attendance REPLICA IDENTITY FULL;
+ALTER TABLE public.app_settings REPLICA IDENTITY FULL;
 
 DO $$
 DECLARE
@@ -628,7 +811,9 @@ DECLARE
     'lectures',
     'lecture_blocks',
     'student_responses',
-    'library_items'
+    'library_items',
+    'lecture_attendance',
+    'app_settings'
   ];
 BEGIN
   FOREACH v_table IN ARRAY v_tables LOOP

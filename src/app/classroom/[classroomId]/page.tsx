@@ -104,6 +104,22 @@ export default async function ClassroomPage({
     typedLectures[0] ??
     null;
 
+  if (!isAdmin && activeLecture?.is_live && membership && !membership.is_blocked) {
+    try {
+      await db.from('lecture_attendance').upsert(
+        {
+          classroom_id: classroomId,
+          lecture_id: activeLecture.id,
+          user_id: auth.user.id,
+          last_seen_at: new Date().toISOString(),
+        },
+        { onConflict: 'lecture_id,user_id' }
+      );
+    } catch {
+      // Ignore if lecture_attendance table is not migrated yet
+    }
+  }
+
   const answeredBlockIds = new Set(
     (responses ?? []).map((r: { block_id: string }) => r.block_id)
   );

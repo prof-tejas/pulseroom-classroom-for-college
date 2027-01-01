@@ -4,6 +4,14 @@ import { createAdminSupabaseClient, isServiceRoleConfigured } from '@/lib/supaba
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import type { LibraryItemType } from '@/types/database';
 
+const ALLOWED_TYPES: LibraryItemType[] = [
+  'accordion',
+  'checklist',
+  'table',
+  'glossary',
+  'embed',
+];
+
 async function requireAdmin() {
   const auth = await getCurrentUserWithProfile();
   if (!auth || auth.profile?.role !== 'admin') return null;
@@ -28,6 +36,12 @@ export async function POST(request: Request) {
   if (!body.classroomId || !body.title?.trim() || !body.item_type) {
     return NextResponse.json(
       { error: 'classroomId, title, and item_type are required' },
+      { status: 400 }
+    );
+  }
+  if (!ALLOWED_TYPES.includes(body.item_type)) {
+    return NextResponse.json(
+      { error: `Invalid item_type. Allowed: ${ALLOWED_TYPES.join(', ')}` },
       { status: 400 }
     );
   }
@@ -61,7 +75,11 @@ export async function POST(request: Request) {
     .single();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    const hint =
+      body.item_type === 'embed' && /check|constraint/i.test(error.message)
+        ? ' Run supabase/migrations/20270101000000_library_embed_and_dynamic_settings.sql on your database first.'
+        : '';
+    return NextResponse.json({ error: `${error.message}${hint}` }, { status: 500 });
   }
 
   return NextResponse.json({ item });
@@ -91,11 +109,27 @@ export async function PUT(request: Request) {
     : await createServerSupabaseClient();
 
   const patch: Record<string, unknown> = {};
-  if (body.tab_name) patch.tab_name = body.tab_name.trim();
-  if (body.category_tag) patch.category_tag = body.category_tag.trim();
-  if (body.title) patch.title = body.title.trim();
-  if (body.item_type) patch.item_type = body.item_type;
-  if (body.content_json) patch.content_json = body.content_json;
+  if (typeof body.tab_name === 'string' && body.tab_name.trim()) {
+    patch.tab_name = body.tab_name.trim();
+  }
+  if (typeof body.category_tag === 'string' && body.category_tag.trim()) {
+    patch.category_tag = body.category_tag.trim();
+  }
+  if (typeof body.title === 'string' && body.title.trim()) {
+    patch.title = body.title.trim();
+  }
+  if (body.item_type !== undefined) {
+    if (!ALLOWED_TYPES.includes(body.item_type)) {
+      return NextResponse.json(
+        { error: `Invalid item_type. Allowed: ${ALLOWED_TYPES.join(', ')}` },
+        { status: 400 }
+      );
+    }
+    patch.item_type = body.item_type;
+  }
+  if (body.content_json !== undefined) {
+    patch.content_json = body.content_json;
+  }
 
   const { data: item, error } = await db
     .from('library_items')
@@ -105,7 +139,11 @@ export async function PUT(request: Request) {
     .single();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    const hint =
+      body.item_type === 'embed' && /check|constraint/i.test(error.message)
+        ? ' Run supabase/migrations/20270101000000_library_embed_and_dynamic_settings.sql on your database first.'
+        : '';
+    return NextResponse.json({ error: `${error.message}${hint}` }, { status: 500 });
   }
 
   return NextResponse.json({ item });

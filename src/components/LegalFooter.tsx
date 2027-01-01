@@ -4,6 +4,8 @@ interface LegalFooterProps {
   activePage?: 'privacy' | 'terms';
   showHomeLink?: boolean;
   maxWidthClass?: string;
+  appName?: string;
+  tagline?: string;
 }
 
 /**
@@ -13,13 +15,17 @@ export function LegalFooter({
   activePage,
   showHomeLink = false,
   maxWidthClass = 'max-w-4xl',
+  appName = 'PulseRoom',
+  tagline = 'Live Interactive Classroom',
 }: LegalFooterProps) {
   return (
     <footer className="mt-auto border-t border-[var(--border-subtle)] bg-[var(--surface)]/60 py-4 px-4 sm:px-6">
       <div
         className={`mx-auto ${maxWidthClass} flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[var(--text-secondary)]`}
       >
-        <span>PulseRoom · Live Interactive Classroom</span>
+        <span>
+          {appName} · {tagline}
+        </span>
         <nav aria-label="Legal links" className="flex items-center gap-4">
           {showHomeLink && (
             <Link

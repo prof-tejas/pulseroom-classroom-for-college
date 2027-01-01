@@ -134,6 +134,22 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: saveErr.message }, { status: 500 });
     }
 
+    if (!isAdmin) {
+      try {
+        await db.from('lecture_attendance').upsert(
+          {
+            classroom_id: classroomId,
+            lecture_id: lectureId,
+            user_id: user.id,
+            last_seen_at: new Date().toISOString(),
+          },
+          { onConflict: 'lecture_id,user_id' }
+        );
+      } catch {
+        // Ignore if lecture_attendance table is not migrated yet
+      }
+    }
+
     const { data: allScores } = await db
       .from('student_responses')
       .select('points_awarded')

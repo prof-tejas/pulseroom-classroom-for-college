@@ -8,6 +8,8 @@ interface LegalPageShellProps {
   subtitle: string;
   lastUpdated: string;
   activePage: 'privacy' | 'terms';
+  appName?: string;
+  tagline?: string;
   children: React.ReactNode;
 }
 
@@ -20,6 +22,8 @@ export function LegalPageShell({
   subtitle,
   lastUpdated,
   activePage,
+  appName = 'PulseRoom',
+  tagline = 'Live Interactive Classroom',
   children,
 }: LegalPageShellProps) {
   return (
@@ -27,10 +31,10 @@ export function LegalPageShell({
       <header className="sticky top-0 z-30 h-14 bg-[var(--topbar)] text-[var(--topbar-text)] border-b border-white/10 dark:border-[#2A2A2A] px-4 sm:px-6 flex items-center justify-between">
         <Link href="/" className="flex items-center gap-2.5 hover:opacity-90">
           <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#F59E0B] text-[#0F172A] dark:bg-[#FACC15] dark:text-black font-extrabold text-sm">
-            P
+            {appName.charAt(0).toUpperCase() || 'P'}
           </span>
           <span className="font-semibold tracking-tight text-base">
-            PulseRoom
+            {appName}
           </span>
         </Link>
 
@@ -71,7 +75,13 @@ export function LegalPageShell({
         </article>
       </main>
 
-      <LegalFooter activePage={activePage} showHomeLink maxWidthClass="max-w-3xl" />
+      <LegalFooter
+        activePage={activePage}
+        showHomeLink
+        maxWidthClass="max-w-3xl"
+        appName={appName}
+        tagline={tagline}
+      />
     </div>
   );
 }

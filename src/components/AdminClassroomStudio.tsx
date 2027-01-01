@@ -43,19 +43,27 @@ import {
   Presentation,
   Radio,
   RotateCcw,
+  Settings,
   Square,
   Timer,
   Trash2,
+  Trophy,
   Users,
   X,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import { normalizeClassroomSettings } from '@/lib/settings';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { CountdownPill } from '@/components/CountdownPill';
 import { BlockPlayer } from '@/components/BlockPlayer';
 import { LiveAnalyticsOverlay } from '@/components/LiveAnalyticsOverlay';
 import { AdminBlockEditor } from '@/components/AdminBlockEditor';
 import { AdminLibraryManager } from '@/components/AdminLibraryManager';
+import { AdminClassroomSettingsModal } from '@/components/AdminClassroomSettingsModal';
+import {
+  LeaderboardModal,
+  type LeaderboardScope,
+} from '@/components/LeaderboardModal';
 import {
   AdminRosterDrawer,
   type RosterStudentRow,
@@ -358,10 +366,20 @@ export function AdminClassroomStudio({
   const [showTemplatePicker, setShowTemplatePicker] = useState(false);
   const [showTimerMenu, setShowTimerMenu] = useState(false);
   const [rosterOpen, setRosterOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [leaderboardOpen, setLeaderboardOpen] = useState(false);
+  const [leaderboardScope, setLeaderboardScope] =
+    useState<LeaderboardScope>('overall');
+  const [leaderboardRefreshKey, setLeaderboardRefreshKey] = useState(0);
   const [copiedCode, setCopiedCode] = useState(false);
   const [newLectureTitle, setNewLectureTitle] = useState('');
   const [creatingLecture, setCreatingLecture] = useState(false);
   const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(new Set());
+
+  const classroomSettings = useMemo(
+    () => normalizeClassroomSettings(classroom.settings_json),
+    [classroom.settings_json]
+  );
 
   const roomChannelRef = useRef<ReturnType<
     ReturnType<typeof createClient>['channel']
@@ -430,6 +448,7 @@ export function AdminClassroomStudio({
             }
             return [row, ...prev];
           });
+          setLeaderboardRefreshKey((k) => k + 1);
         }
       )
       .on(
@@ -446,6 +465,7 @@ export function AdminClassroomStudio({
             .select('*, profile:profiles(*)')
             .eq('classroom_id', classroom.id);
           if (data) setMembers(data as ClassroomMember[]);
+          setLeaderboardRefreshKey((k) => k + 1);
         }
       )
       .subscribe();
@@ -558,7 +578,10 @@ export function AdminClassroomStudio({
         type: tpl.type,
         title: `${lectureBlocks.length + 1}. ${tpl.label}`,
         content_json: tpl.defaultContent,
-        points: tpl.defaultPoints,
+        points:
+          tpl.defaultPoints > 0
+            ? classroomSettings.defaultBlockPoints
+            : 0,
       }),
     });
     const data = (await res.json()) as { block?: LectureBlock };
@@ -905,6 +928,30 @@ export function AdminClassroomStudio({
             </button>
           </div>
 
+          <button
+            type="button"
+            onClick={() => {
+              setLeaderboardScope('overall');
+              setLeaderboardOpen(true);
+            }}
+            title="Overall Classroom Leaderboard"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#F59E0B]/50 bg-[#F59E0B]/15 px-2.5 text-xs font-bold text-amber-200 hover:bg-[#F59E0B]/25 cursor-pointer"
+          >
+            <Trophy className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Leaderboard</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            title="Dynamic Classroom Settings"
+            aria-label="Classroom Settings"
+            className="inline-flex h-9 items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2.5 text-xs font-medium text-white hover:bg-white/20 cursor-pointer"
+          >
+            <Settings className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Settings</span>
+          </button>
+
           <a
             href={`/api/admin/export?classroomId=${classroom.id}`}
             title="Export CSV of attendance and scores"
@@ -1031,6 +1078,7 @@ export function AdminClassroomStudio({
             <AdminLibraryManager
               classroomId={classroom.id}
               items={libraryItems}
+              configuredTabs={classroomSettings.libraryTabs}
               onItemsChanged={(next) => {
                 setLibraryItems(next);
                 broadcastSync();
@@ -1213,6 +1261,48 @@ export function AdminClassroomStudio({
         onUnblock={handleUnblock}
       />
 
+      {/* LEADERBOARD MODAL (OVERALL & PER-LECTURE) */}
+      <LeaderboardModal
+        open={leaderboardOpen}
+        onClose={() => setLeaderboardOpen(false)}
+        classroomId={classroom.id}
+        classroomTitle={classroom.title}
+        scope={leaderboardScope}
+        onScopeChange={setLeaderboardScope}
+        lectureId={activeLecture?.id ?? null}
+        lectureTitle={activeLecture?.title ?? null}
+        isAdmin={true}
+        onlineUserIds={onlineUserIds}
+        refreshKey={leaderboardRefreshKey}
+        onKick={handleKick}
+        onBlock={handleBlock}
+        onUnblock={handleUnblock}
+      />
+
+      {/* DYNAMIC CLASSROOM SETTINGS MODAL */}
+      <AdminClassroomSettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        classroom={classroom}
+        lectures={lectures}
+        onClassroomUpdated={(updated) => {
+          setClassroom(updated);
+          setLeaderboardRefreshKey((k) => k + 1);
+          broadcastSync();
+        }}
+        onLecturesUpdated={(nextLectures) => {
+          setLectures(nextLectures);
+          if (
+            selectedLectureId &&
+            !nextLectures.some((l) => l.id === selectedLectureId)
+          ) {
+            setSelectedLectureId(nextLectures[0]?.id ?? '');
+            setSelectedBlockId(null);
+          }
+          broadcastSync();
+        }}
+      />
+
       {/* FIXED 4-CONTROL ADMIN BOTTOM BAR */}
       <footer className="fixed bottom-0 inset-x-0 z-40 h-16 border-t border-[var(--border-subtle)] bg-[var(--surface)] px-2 sm:px-6 flex items-center justify-between gap-2">
         {/* 1 & 2. Prev | Next Content / Reveal Answer | Next */}
@@ -1291,6 +1381,20 @@ export function AdminClassroomStudio({
             <span className="hidden sm:inline">Next</span>
             <ChevronRight className="h-4 w-4" />
           </button>
+
+          <button
+            type="button"
+            disabled={!activeLecture}
+            onClick={() => {
+              setLeaderboardScope('lecture');
+              setLeaderboardOpen(true);
+            }}
+            title="Lecture Leaderboard (this lecture's score & attendance)"
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#F59E0B]/60 bg-[#F59E0B]/15 px-2.5 sm:px-3 text-xs font-bold text-amber-800 dark:border-[#FACC15]/50 dark:bg-[#FACC15]/15 dark:text-[#FACC15] hover:bg-[#F59E0B]/25 disabled:opacity-40 cursor-pointer"
+          >
+            <Trophy className="h-4 w-4" />
+            <span className="hidden md:inline">Leaderboard</span>
+          </button>
         </div>
 
         {/* 3 & 4. Timer + Go Live / End Session + Compact Roster */}
@@ -1312,7 +1416,7 @@ export function AdminClassroomStudio({
                 </button>
               </div>
               <div className="grid grid-cols-4 gap-1.5">
-                {[1, 2, 3, 5].map((m) => (
+                {classroomSettings.timerPresets.map((m) => (
                   <button
                     key={m}
                     type="button"

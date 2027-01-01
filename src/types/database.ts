@@ -11,7 +11,12 @@ export type BlockType =
   | 'poll'
   | 'embed';
 
-export type LibraryItemType = 'accordion' | 'checklist' | 'table' | 'glossary';
+export type LibraryItemType =
+  | 'accordion'
+  | 'checklist'
+  | 'table'
+  | 'glossary'
+  | 'embed';
 
 export interface Profile {
   id: string;
@@ -22,6 +27,26 @@ export interface Profile {
   created_at: string;
 }
 
+export interface ClassroomSettings {
+  libraryTabs?: string[];
+  timerPresets?: number[];
+  defaultBlockPoints?: number;
+  showLeaderboardToStudents?: boolean;
+  allowAnonymousLeaderboard?: boolean;
+  announcementBanner?: string;
+}
+
+export interface AppSettings {
+  appName: string;
+  tagline: string;
+  contactEmail: string;
+  googleSiteVerification: string;
+  defaultLibraryTabs: string[];
+  defaultTimerPresets: number[];
+  privacyPolicyMarkdown: string;
+  termsMarkdown: string;
+}
+
 export interface Classroom {
   id: string;
   title: string;
@@ -29,6 +54,7 @@ export interface Classroom {
   join_code: string;
   admin_id: string | null;
   active_lecture_id: string | null;
+  settings_json?: ClassroomSettings;
   created_at: string;
 }
 
@@ -197,11 +223,20 @@ export interface GlossaryLibraryContent {
   entries: Array<{ term: string; definition: string }>;
 }
 
+export interface EmbedLibraryContent {
+  description?: string;
+  mode: 'html' | 'url';
+  html?: string;
+  url?: string;
+  height?: number;
+}
+
 export type LibraryContentJson =
   | AccordionLibraryContent
   | ChecklistLibraryContent
   | TableLibraryContent
   | GlossaryLibraryContent
+  | EmbedLibraryContent
   | Record<string, unknown>;
 
 export interface LibraryItem {
@@ -231,4 +266,27 @@ export interface StudentChecklistProgress {
   user_id: string;
   checked_indices: number[];
   updated_at: string;
+}
+
+export interface LectureAttendance {
+  id: string;
+  classroom_id: string;
+  lecture_id: string;
+  user_id: string;
+  joined_at: string;
+  last_seen_at: string;
+}
+
+export interface LeaderboardRow {
+  userId: string;
+  fullName: string;
+  rollNumber: string;
+  email?: string;
+  isBlocked?: boolean;
+  totalPoints: number;
+  lecturePoints: number;
+  lecturesAttended: number;
+  attendedCurrentLecture: boolean;
+  currentLectureAnswered: number;
+  isCurrentUser?: boolean;
 }

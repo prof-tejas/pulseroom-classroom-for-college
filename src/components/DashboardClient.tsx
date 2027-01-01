@@ -31,11 +31,15 @@ export interface EnrolledClassroomCard {
 interface DashboardClientProps {
   profile: Profile;
   classrooms: EnrolledClassroomCard[];
+  appName?: string;
+  tagline?: string;
 }
 
 export function DashboardClient({
   profile,
   classrooms,
+  appName = 'PulseRoom',
+  tagline = 'Live Interactive Classroom',
 }: DashboardClientProps) {
   const router = useRouter();
   const [joinCode, setJoinCode] = useState('');
@@ -84,10 +88,10 @@ export function DashboardClient({
       <header className="sticky top-0 z-30 h-14 bg-[var(--topbar)] text-[var(--topbar-text)] border-b border-white/10 px-4 sm:px-6 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#F59E0B] text-[#0F172A] font-extrabold text-sm">
-            P
+            {appName.charAt(0).toUpperCase() || 'P'}
           </span>
           <span className="font-semibold tracking-tight truncate">
-            PulseRoom
+            {appName}
           </span>
         </div>
 
@@ -275,7 +279,7 @@ export function DashboardClient({
         </section>
       </main>
 
-      <LegalFooter maxWidthClass="max-w-5xl" />
+      <LegalFooter maxWidthClass="max-w-5xl" appName={appName} tagline={tagline} />
     </div>
   );
 }

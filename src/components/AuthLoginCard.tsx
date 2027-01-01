@@ -14,7 +14,15 @@ import {
   AlertCircle,
 } from 'lucide-react';
 
-export function AuthLoginCard({ authError }: { authError?: boolean }) {
+export function AuthLoginCard({
+  authError,
+  appName = 'PulseRoom',
+  tagline = 'Live Interactive Classroom',
+}: {
+  authError?: boolean;
+  appName?: string;
+  tagline?: string;
+}) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(
     authError ? 'Google sign-in could not be completed. Please try again.' : null
@@ -50,10 +58,10 @@ export function AuthLoginCard({ authError }: { authError?: boolean }) {
       <header className="sticky top-0 z-30 h-14 bg-[var(--topbar)] text-[var(--topbar-text)] border-b border-white/10 dark:border-[#2A2A2A] px-4 sm:px-6 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#F59E0B] text-[#0F172A] dark:bg-[#FACC15] dark:text-black font-extrabold text-sm">
-            P
+            {appName.charAt(0).toUpperCase() || 'P'}
           </span>
           <span className="font-semibold tracking-tight text-base">
-            PulseRoom
+            {appName}
           </span>
         </div>
         <ThemeToggle />
@@ -66,7 +74,7 @@ export function AuthLoginCard({ authError }: { authError?: boolean }) {
             <div className="space-y-4">
               <div className="inline-flex items-center gap-2 rounded-full border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-1 text-xs font-semibold text-amber-800 dark:text-[#FACC15]">
                 <Radio className="h-3.5 w-3.5" />
-                Live Interactive Classroom
+                {tagline}
               </div>
               <h1 className="text-3xl sm:text-4xl font-bold tracking-tight leading-tight">
                 Present, quiz, and learn together in real time.
@@ -179,7 +187,7 @@ export function AuthLoginCard({ authError }: { authError?: boolean }) {
         </div>
       </main>
 
-      <LegalFooter maxWidthClass="max-w-4xl" />
+      <LegalFooter maxWidthClass="max-w-4xl" appName={appName} tagline={tagline} />
     </div>
   );
 }

@@ -5,49 +5,50 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Code2,
   Copy,
   Search,
   BookOpen,
   CheckSquare,
   Square,
 } from 'lucide-react';
+import { EmbedFrame } from '@/components/EmbedFrame';
 import { MarkdownRenderer } from '@/components/MarkdownRenderer';
+import { DEFAULT_LIBRARY_TABS } from '@/lib/settings';
 import type {
   AccordionLibraryContent,
   ChecklistLibraryContent,
+  EmbedLibraryContent,
   GlossaryLibraryContent,
   LibraryItem,
   StudentChecklistProgress,
   TableLibraryContent,
 } from '@/types/database';
 
-const DEFAULT_TABS = [
-  'Cheat sheet',
-  'Notes & Prompts',
-  'Checklists',
-  'Important Qs',
-  'Glossary',
-];
-
 interface LibraryViewProps {
   items: LibraryItem[];
   checklistProgress: StudentChecklistProgress[];
+  configuredTabs?: string[];
   onToggleChecklistItem: (libraryItemId: string, nextIndices: number[]) => Promise<void>;
 }
 
 export function LibraryView({
   items,
   checklistProgress,
+  configuredTabs,
   onToggleChecklistItem,
 }: LibraryViewProps) {
   const tabs = useMemo(() => {
+    const baseTabs =
+      configuredTabs && configuredTabs.length > 0
+        ? configuredTabs
+        : DEFAULT_LIBRARY_TABS;
     const dynamicTabs = items.map((i) => i.tab_name).filter(Boolean);
-    const merged = Array.from(new Set([...DEFAULT_TABS, ...dynamicTabs]));
-    return merged;
-  }, [items]);
+    return Array.from(new Set([...baseTabs, ...dynamicTabs]));
+  }, [items, configuredTabs]);
 
   const [activeTab, setActiveTab] = useState<string>(() => {
-    const firstWithItems = DEFAULT_TABS.find((t) =>
+    const firstWithItems = tabs.find((t) =>
       items.some((i) => i.tab_name === t)
     );
     return firstWithItems ?? tabs[0] ?? 'Cheat sheet';
@@ -113,6 +114,10 @@ export function LibraryView({
       const headerLine = (c.headers ?? []).join(' | ');
       const rows = (c.rows ?? []).map((r) => r.join(' | ')).join('\n');
       return `${headerLine}\n${rows}`;
+    }
+    if (item.item_type === 'embed') {
+      const c = item.content_json as EmbedLibraryContent;
+      return c.mode === 'url' ? (c.url ?? '') : (c.html ?? '');
     }
     const c = item.content_json as GlossaryLibraryContent;
     return (c.entries ?? [])
@@ -440,6 +445,83 @@ export function LibraryView({
                           ))}
                         </tbody>
                       </table>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            if (item.item_type === 'embed') {
+              const data = item.content_json as EmbedLibraryContent;
+              const open = expandedIds[item.id] ?? true;
+
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)] shadow-xs overflow-hidden"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedIds((prev) => ({
+                          ...prev,
+                          [item.id]: !open,
+                        }))
+                      }
+                      className="flex flex-1 items-center gap-2.5 text-left min-w-0 cursor-pointer"
+                    >
+                      {open ? (
+                        <ChevronDown className="h-4 w-4 shrink-0 text-[#F59E0B] dark:text-[#FACC15]" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                      )}
+                      <span className="font-semibold text-sm sm:text-base truncate">
+                        {item.title}
+                      </span>
+                      <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-[#F59E0B]/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-[#FACC15]">
+                        <Code2 className="h-3 w-3" />
+                        Interactive HTML
+                      </span>
+                      <span className="shrink-0 rounded-full bg-[var(--surface-muted)] border border-[var(--border-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                        {item.category_tag}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(item.id, copyText)}
+                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-2.5 text-xs font-medium text-[var(--text-primary)] hover:border-[#F59E0B] cursor-pointer"
+                    >
+                      {copiedId === item.id ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" />
+                          Copy Code
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {open && (
+                    <div className="border-t border-[var(--border-subtle)] p-4 sm:p-5 space-y-3">
+                      {data.description && (
+                        <MarkdownRenderer content={data.description} />
+                      )}
+                      <EmbedFrame
+                        data={{
+                          mode: data.mode === 'url' ? 'url' : 'html',
+                          html: data.html,
+                          url: data.url,
+                          height: data.height && data.height >= 220 ? data.height : 420,
+                        }}
+                        title={item.title}
+                        containerClassName="bg-white"
+                      />
                     </div>
                   )}
                 </div>

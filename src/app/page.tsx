@@ -10,6 +10,7 @@ import {
   type EnrolledClassroomCard,
 } from '@/components/DashboardClient';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { getPublicAppSettings } from '@/lib/settings';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,6 +20,7 @@ export default async function HomePage({
   searchParams: Promise<{ auth_error?: string }>;
 }) {
   const params = await searchParams;
+  const siteSettings = await getPublicAppSettings();
 
   if (!isSupabaseServerConfigured()) {
     return (
@@ -52,7 +54,13 @@ export default async function HomePage({
 
   const auth = await getCurrentUserWithProfile();
   if (!auth || !auth.profile) {
-    return <AuthLoginCard authError={params.auth_error === '1'} />;
+    return (
+      <AuthLoginCard
+        authError={params.auth_error === '1'}
+        appName={siteSettings.appName}
+        tagline={siteSettings.tagline}
+      />
+    );
   }
 
   if (needsOnboarding(auth.profile)) {
@@ -116,5 +124,12 @@ export default async function HomePage({
     }));
   }
 
-  return <DashboardClient profile={auth.profile} classrooms={cards} />;
+  return (
+    <DashboardClient
+      profile={auth.profile}
+      classrooms={cards}
+      appName={siteSettings.appName}
+      tagline={siteSettings.tagline}
+    />
+  );
 }

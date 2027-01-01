@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { getCurrentUserWithProfile } from '@/lib/auth';
+import { getPublicAppSettings } from '@/lib/settings';
 import { createAdminSupabaseClient, isServiceRoleConfigured } from '@/lib/supabase/admin';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import {
@@ -39,7 +40,7 @@ export default async function AdminPage() {
     ? createAdminSupabaseClient()
     : await createServerSupabaseClient();
 
-  const [{ data: classrooms }, { data: members }, { data: lectures }] =
+  const [{ data: classrooms }, { data: members }, { data: lectures }, siteSettings] =
     await Promise.all([
       db
         .from('classrooms')
@@ -47,6 +48,7 @@ export default async function AdminPage() {
         .order('created_at', { ascending: false }),
       db.from('classroom_members').select('classroom_id, is_blocked'),
       db.from('lectures').select('classroom_id, is_live'),
+      getPublicAppSettings(),
     ]);
 
   const memberCountMap = new Map<string, number>();
@@ -83,6 +85,7 @@ export default async function AdminPage() {
     <AdminDashboardClient
       profile={auth.profile}
       initialClassrooms={summaries}
+      initialSiteSettings={siteSettings}
     />
   );
 }

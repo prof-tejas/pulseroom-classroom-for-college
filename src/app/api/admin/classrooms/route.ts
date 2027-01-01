@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { getCurrentUserWithProfile } from '@/lib/auth';
 import { createAdminSupabaseClient, isServiceRoleConfigured } from '@/lib/supabase/admin';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
+import { getPublicAppSettings, normalizeClassroomSettings } from '@/lib/settings';
+import type { ClassroomSettings } from '@/types/database';
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -54,16 +56,33 @@ export async function POST(request: Request) {
     joinCode = generateJoinCode();
   }
 
-  const { data, error } = await db
+  const appSettings = await getPublicAppSettings();
+  const defaultSettings = normalizeClassroomSettings({}, appSettings);
+
+  let { data, error } = await db
     .from('classrooms')
     .insert({
       title,
       description: (body.description ?? '').trim(),
       join_code: joinCode,
       admin_id: auth.user.id,
+      settings_json: defaultSettings,
     })
     .select('*')
     .single();
+
+  if (error && /settings_json/i.test(error.message)) {
+    ({ data, error } = await db
+      .from('classrooms')
+      .insert({
+        title,
+        description: (body.description ?? '').trim(),
+        join_code: joinCode,
+        admin_id: auth.user.id,
+      })
+      .select('*')
+      .single());
+  }
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
@@ -82,8 +101,10 @@ export async function PATCH(request: Request) {
     id?: string;
     title?: string;
     description?: string;
+    joinCode?: string;
     regenerateJoinCode?: boolean;
     activeLectureId?: string | null;
+    settings_json?: ClassroomSettings;
   };
 
   if (!body.id) {
@@ -98,15 +119,44 @@ export async function PATCH(request: Request) {
     : await createServerSupabaseClient();
 
   const patch: Record<string, unknown> = {};
-  if (typeof body.title === 'string') patch.title = body.title.trim();
+  if (typeof body.title === 'string' && body.title.trim()) {
+    patch.title = body.title.trim();
+  }
   if (typeof body.description === 'string') {
     patch.description = body.description.trim();
   }
   if (body.regenerateJoinCode) {
     patch.join_code = generateJoinCode();
+  } else if (typeof body.joinCode === 'string' && body.joinCode.trim()) {
+    const cleanedCode = body.joinCode
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '');
+    if (cleanedCode.length < 4 || cleanedCode.length > 12) {
+      return NextResponse.json(
+        { error: 'Join code must be 4–12 uppercase letters or digits.' },
+        { status: 400 }
+      );
+    }
+    const { data: clash } = await db
+      .from('classrooms')
+      .select('id')
+      .eq('join_code', cleanedCode)
+      .neq('id', body.id)
+      .maybeSingle();
+    if (clash) {
+      return NextResponse.json(
+        { error: `Join code "${cleanedCode}" is already used by another classroom.` },
+        { status: 409 }
+      );
+    }
+    patch.join_code = cleanedCode;
   }
   if (body.activeLectureId !== undefined) {
     patch.active_lecture_id = body.activeLectureId;
+  }
+  if (body.settings_json !== undefined) {
+    patch.settings_json = normalizeClassroomSettings(body.settings_json);
   }
 
   const { data, error } = await db
@@ -117,7 +167,10 @@ export async function PATCH(request: Request) {
     .single();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    const hint = /settings_json/i.test(error.message)
+      ? ' Run supabase/migrations/20270101000000_library_embed_and_dynamic_settings.sql on your database first.'
+      : '';
+    return NextResponse.json({ error: `${error.message}${hint}` }, { status: 500 });
   }
 
   return NextResponse.json({ classroom: data });
