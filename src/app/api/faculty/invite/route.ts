@@ -29,7 +29,14 @@ export async function POST(request: Request) {
     .maybeSingle();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: /schema cache|does not exist|Could not find the table/i.test(error.message)
+          ? `${error.message} — Ask your Super Admin to run supabase/RUN_THIS_ALL_IN_ONE.sql in Supabase SQL Editor.`
+          : error.message,
+      },
+      { status: 500 }
+    );
   }
 
   if (!invite) {

@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS public.lectures (
   title TEXT NOT NULL,
   visibility TEXT NOT NULL DEFAULT 'faculty_readonly' CHECK (visibility IN ('faculty_readonly', 'private')),
   is_live BOOLEAN NOT NULL DEFAULT false,
+  is_exam_mode BOOLEAN NOT NULL DEFAULT false,
   active_round INTEGER NOT NULL DEFAULT 1,
   forked_from_id UUID REFERENCES public.lectures(id) ON DELETE SET NULL,
   current_block_id UUID,

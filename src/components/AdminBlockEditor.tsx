@@ -12,6 +12,8 @@ import type {
   EmbedStep,
   FillBlankBlockData,
   HotspotBlockData,
+  ImageLayout,
+  ImportanceLevel,
   JargonTerm,
   LectureBlock,
   McqBlockData,
@@ -94,8 +96,14 @@ export function AdminBlockEditor({ block, onSave }: AdminBlockEditorProps) {
         </button>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-4">
-        <div className="sm:col-span-3">
+      <div className="grid gap-4 sm:grid-cols-6">
+        <div
+          className={
+            block.type !== 'content' && block.type !== 'embed' && block.type !== 'poll'
+              ? 'sm:col-span-3'
+              : 'sm:col-span-4'
+          }
+        >
           <label className={labelCls}>Slide / Question Title</label>
           <input
             type="text"
@@ -105,8 +113,22 @@ export function AdminBlockEditor({ block, onSave }: AdminBlockEditorProps) {
             required
           />
         </div>
+        <div className="sm:col-span-2">
+          <label className={labelCls}>Exam Importance Tag (IMP)</label>
+          <select
+            value={meta.importanceLevel ?? 'none'}
+            onChange={(e) =>
+              updateField('importanceLevel', e.target.value as ImportanceLevel)
+            }
+            className={inputCls}
+          >
+            <option value="none">Standard Slide</option>
+            <option value="important">IMP (Important Question / Topic)</option>
+            <option value="most_important">MOST IMP (High Exam Priority)</option>
+          </select>
+        </div>
         {block.type !== 'content' && block.type !== 'embed' && block.type !== 'poll' && (
-          <div>
+          <div className="sm:col-span-1">
             <label className={labelCls}>Points</label>
             <input
               type="number"
@@ -124,13 +146,34 @@ export function AdminBlockEditor({ block, onSave }: AdminBlockEditorProps) {
       {block.type === 'content' && (() => {
         const d = content as unknown as ContentBlockData;
         const bullets = d.revealBullets ?? [];
+        const stepImages = Array.isArray(d.stepImages) ? d.stepImages : [];
+        const imageLayout: ImageLayout = d.imageLayout ?? 'top';
+        const imageScalePct =
+          typeof d.imageScalePct === 'number'
+            ? d.imageScalePct
+            : imageLayout === 'top'
+              ? 100
+              : 45;
+
         return (
           <div className="space-y-4">
-            <div>
-              <label className={labelCls}>
-                Slide Image (optional — from PPTX/Image deck or upload)
-              </label>
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className={labelCls}>
+                  Base Diagram / Image (shown on slide open &amp; carried across derivation steps)
+                </label>
+                {d.imageDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => updateField('imageDataUrl', undefined)}
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-1 text-xs text-rose-600 cursor-pointer"
+                  >
+                    Remove Base Image
+                  </button>
+                )}
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
                 <input
                   type="file"
                   accept="image/*"
@@ -142,39 +185,125 @@ export function AdminBlockEditor({ block, onSave }: AdminBlockEditorProps) {
                   }}
                   className="text-xs"
                 />
-                {d.imageDataUrl && (
-                  <button
-                    type="button"
-                    onClick={() => updateField('imageDataUrl', undefined)}
-                    className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-xs text-rose-600 cursor-pointer"
-                  >
-                    Remove Slide Image
-                  </button>
-                )}
+                <input
+                  type="text"
+                  value={d.imageDataUrl ?? ''}
+                  onChange={(e) =>
+                    updateField('imageDataUrl', e.target.value || undefined)
+                  }
+                  placeholder="Or paste Image URL / SVG data URI..."
+                  className={`${inputCls} text-xs bg-[var(--surface)]`}
+                />
               </div>
+
+              <div className="grid gap-3 sm:grid-cols-2 pt-1">
+                <div>
+                  <label className={labelCls}>
+                    Diagram Position Queue (Derivation Side-by-Side)
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'top', label: 'Top' },
+                        { id: 'left', label: 'Left Side' },
+                        { id: 'right', label: 'Right Side' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setContent((prev) => ({
+                            ...prev,
+                            imageLayout: opt.id,
+                            imageScalePct:
+                              typeof prev.imageScalePct === 'number'
+                                ? prev.imageScalePct
+                                : opt.id === 'top'
+                                  ? 100
+                                  : 45,
+                          }));
+                        }}
+                        className={`rounded-lg border px-2 py-1.5 text-xs font-bold cursor-pointer transition ${
+                          imageLayout === opt.id
+                            ? 'border-[#F59E0B] bg-[#F59E0B] text-[#0F172A]'
+                            : 'border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--text-secondary)] hover:border-[#F59E0B]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                      Diagram Size ({imageScalePct}%)
+                    </label>
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      {imageLayout === 'top'
+                        ? 'Width on Slide'
+                        : `${imageScalePct}% Diagram / ${Math.max(25, 100 - Math.min(72, imageScalePct))}% Steps`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={25}
+                    max={100}
+                    step={5}
+                    value={imageScalePct}
+                    onChange={(e) =>
+                      updateField('imageScalePct', Number(e.target.value))
+                    }
+                    className="w-full accent-[#F59E0B] cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              <input
+                type="text"
+                value={d.imageCaption ?? ''}
+                onChange={(e) => updateField('imageCaption', e.target.value)}
+                placeholder="Optional diagram caption (e.g., Fig 1: Gaussian Sphere around point charge +Q)"
+                className={`${inputCls} text-xs bg-[var(--surface)]`}
+              />
             </div>
 
             <div>
               <label className={labelCls}>
-                Slide Content (Markdown + KaTeX `$...$` / `$$...$$` + GFM Tables)
+                Slide Intro / Main Content (Markdown + KaTeX `$...$` / `$$...$$` + GFM Tables)
               </label>
               <textarea
-                rows={7}
+                rows={6}
                 value={d.markdown ?? ''}
                 onChange={(e) => updateField('markdown', e.target.value)}
                 className={`${inputCls} font-mono text-xs`}
               />
             </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label className={labelCls}>
-                  Step-by-Step Reveal Bullets (revealed via Next / Clicker)
-                </label>
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                    Step-by-Step Reveal Bullets / Derivation Steps
+                  </label>
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    Full Markdown + KaTeX (`$...$` / `$$...$$`) + GFM Tables (`| Col | Col |`). Optional diagram per step auto-carries forward!
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={() =>
-                    updateField('revealBullets', [...bullets, 'New key point'])
+                    setContent((prev) => {
+                      const prevBullets = Array.isArray(prev.revealBullets)
+                        ? (prev.revealBullets as string[])
+                        : [];
+                      return {
+                        ...prev,
+                        revealBullets: [...prevBullets, 'New derivation step or key point'],
+                      };
+                    })
                   }
                   className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-xs font-semibold hover:border-[#F59E0B] cursor-pointer"
                 >
@@ -182,32 +311,96 @@ export function AdminBlockEditor({ block, onSave }: AdminBlockEditorProps) {
                   Add Step
                 </button>
               </div>
-              {bullets.map((b, i) => (
-                <div key={i} className="flex gap-2">
-                  <input
-                    type="text"
-                    value={b}
-                    onChange={(e) => {
-                      const next = [...bullets];
-                      next[i] = e.target.value;
-                      updateField('revealBullets', next);
-                    }}
-                    className={inputCls}
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateField(
-                        'revealBullets',
-                        bullets.filter((_, idx) => idx !== i)
-                      )
-                    }
-                    className="rounded-xl border border-[var(--border-subtle)] px-3 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+              {bullets.map((b, i) => {
+                const stepImg = stepImages[i] ?? '';
+                return (
+                  <div
+                    key={i}
+                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] p-3 space-y-2"
                   >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-              ))}
+                    <div className="flex items-start gap-2">
+                      <span className="mt-2 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#F59E0B] dark:bg-[#FACC15] text-xs font-bold text-[#0F172A]">
+                        {i + 1}
+                      </span>
+                      <textarea
+                        rows={3}
+                        value={b}
+                        onChange={(e) => {
+                          const next = [...bullets];
+                          next[i] = e.target.value;
+                          updateField('revealBullets', next);
+                        }}
+                        placeholder="Step markdown, KaTeX math ($E = \frac{F}{q}$ or $$...$$), or GFM Table..."
+                        className={`${inputCls} font-mono text-xs bg-[var(--surface)]`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextBullets = bullets.filter((_, idx) => idx !== i);
+                          const nextImgs = [...stepImages];
+                          if (i < nextImgs.length) nextImgs.splice(i, 1);
+                          setContent((prev) => ({
+                            ...prev,
+                            revealBullets: nextBullets,
+                            stepImages: nextImgs,
+                          }));
+                        }}
+                        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] p-2.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                        title="Remove step"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pl-8">
+                      <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                        Step {i + 1} Diagram:
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          const url = await compressImageBlobToDataUrl(f, 1280, 0.82);
+                          const nextImgs = Array.from(
+                            { length: Math.max(bullets.length, stepImages.length) },
+                            (_, idx) => stepImages[idx] ?? ''
+                          );
+                          nextImgs[i] = url;
+                          updateField('stepImages', nextImgs);
+                        }}
+                        className="text-[11px]"
+                      />
+                      {stepImg ? (
+                        <div className="inline-flex items-center gap-2">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={stepImg}
+                            alt={`Step ${i + 1} diagram`}
+                            className="h-7 w-11 rounded border border-[var(--border-subtle)] object-cover"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextImgs = [...stepImages];
+                              nextImgs[i] = '';
+                              updateField('stepImages', nextImgs);
+                            }}
+                            className="text-[11px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                          >
+                            Clear Step Diagram
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-[var(--text-secondary)] italic">
+                          (Uses previous uploaded diagram automatically)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             <div className="grid gap-3 sm:grid-cols-3">

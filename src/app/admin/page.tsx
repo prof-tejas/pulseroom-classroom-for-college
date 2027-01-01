@@ -54,7 +54,8 @@ export default async function AdminPage() {
     db.from('classroom_members').select('classroom_id, is_blocked'),
     db
       .from('lectures')
-      .select('classroom_id, is_live, owner_id, course_id'),
+      .select('*')
+      .order('order_index', { ascending: true }),
     db.from('courses').select('id, classroom_id, faculty_id, title'),
     getPublicAppSettings(),
   ]);
@@ -89,22 +90,53 @@ export default async function AdminPage() {
   const lectureCountMap = new Map<string, number>();
   const myLectureCountMap = new Map<string, number>();
   const liveMap = new Map<string, boolean>();
+  const liveLectureMap = new Map<string, { id: string; title: string }>();
+  const firstOwnLectureMap = new Map<string, { id: string; title: string }>();
+  const firstLectureMap = new Map<string, { id: string; title: string }>();
+  const lectureTitleById = new Map<string, string>();
+
   for (const l of lectures ?? []) {
+    lectureTitleById.set(l.id, l.title);
     lectureCountMap.set(
       l.classroom_id,
       (lectureCountMap.get(l.classroom_id) ?? 0) + 1
     );
+    if (!firstLectureMap.has(l.classroom_id)) {
+      firstLectureMap.set(l.classroom_id, { id: l.id, title: l.title });
+    }
     if ((l as { owner_id?: string | null }).owner_id === auth.profile.id) {
       myLectureCountMap.set(
         l.classroom_id,
         (myLectureCountMap.get(l.classroom_id) ?? 0) + 1
       );
+      if (!firstOwnLectureMap.has(l.classroom_id)) {
+        firstOwnLectureMap.set(l.classroom_id, { id: l.id, title: l.title });
+      }
     }
-    if (l.is_live) liveMap.set(l.classroom_id, true);
+    if (l.is_live) {
+      liveMap.set(l.classroom_id, true);
+      if (!liveLectureMap.has(l.classroom_id)) {
+        liveLectureMap.set(l.classroom_id, { id: l.id, title: l.title });
+      }
+    }
   }
 
   const summaries: AdminClassroomSummary[] = (classrooms ?? []).map((c) => {
     const clsSettings = normalizeClassroomSettings(c.settings_json);
+    const liveLec = liveLectureMap.get(c.id);
+    const activeFallback = c.active_lecture_id
+      ? {
+          id: c.active_lecture_id,
+          title: lectureTitleById.get(c.active_lecture_id) ?? 'Selected Lecture',
+        }
+      : null;
+    const targetLec =
+      liveLec ??
+      firstOwnLectureMap.get(c.id) ??
+      activeFallback ??
+      firstLectureMap.get(c.id) ??
+      null;
+
     return {
       id: c.id,
       title: c.title,
@@ -117,6 +149,8 @@ export default async function AdminPage() {
       course_count: totalCourseCountMap.get(c.id) ?? 0,
       my_course_count: myCourseCountMap.get(c.id) ?? 0,
       is_live: liveMap.get(c.id) ?? false,
+      target_lecture_id: targetLec?.id ?? null,
+      target_lecture_title: targetLec?.title ?? null,
       is_open_nep: clsSettings.isOpenNep,
       live_concurrency_mode: clsSettings.liveConcurrencyMode,
     };

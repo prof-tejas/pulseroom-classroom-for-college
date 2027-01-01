@@ -102,7 +102,7 @@ export default async function HomePage({
       ? await Promise.all([
           db
             .from('lectures')
-            .select('id, classroom_id, title, is_live, course_id')
+            .select('*')
             .in('classroom_id', allRelevantIds),
           db
             .from('student_responses')

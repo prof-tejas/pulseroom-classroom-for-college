@@ -1,20 +1,23 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  CheckCircle2,
-  XCircle,
-  Send,
-  Lock,
-  Sparkles,
-  Info,
+  AlertOctagon,
   AlertTriangle,
-  Lightbulb,
-  Sprout,
+  CheckCircle2,
   Cpu,
-  HelpCircle,
   Crosshair,
+  HelpCircle,
+  Info,
+  Lightbulb,
+  Lock,
+  Send,
   SlidersHorizontal,
+  Sparkles,
+  Sprout,
+  Star,
+  X,
+  XCircle,
 } from 'lucide-react';
 import { MarkdownRenderer } from '@/components/MarkdownRenderer';
 import { EmbedFrame } from '@/components/EmbedFrame';
@@ -26,6 +29,8 @@ import type {
   EmbedBlockData,
   FillBlankBlockData,
   HotspotBlockData,
+  ImageLayout,
+  ImportanceLevel,
   LectureBlock,
   McqBlockData,
   NatBlockData,
@@ -37,6 +42,67 @@ import type {
   TrueFalseBlockData,
 } from '@/types/database';
 
+function ImportanceFocusToast({
+  importance,
+  title,
+}: {
+  importance: ImportanceLevel;
+  title: string;
+}) {
+  const [dismissed, setDismissed] = useState(false);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => setDismissed(true), 3200);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  if (dismissed || importance === 'none') return null;
+
+  const isMost = importance === 'most_important';
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={`fixed top-16 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,440px)] rounded-2xl border-2 px-4 py-3 shadow-2xl flex items-center gap-3 animate-pulse ${
+        isMost
+          ? 'border-rose-500 bg-rose-950/95 text-white'
+          : 'border-[#F59E0B] bg-[#0F172A]/95 text-white'
+      }`}
+    >
+      <span
+        className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+          isMost ? 'bg-rose-500 text-white' : 'bg-[#F59E0B] text-[#0F172A]'
+        }`}
+      >
+        {isMost ? (
+          <AlertOctagon className="h-5 w-5" />
+        ) : (
+          <Star className="h-5 w-5" />
+        )}
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="text-xs font-extrabold uppercase tracking-wider text-[#FACC15]">
+          {isMost
+            ? 'MOST IMP • High Exam Priority!'
+            : 'IMP • Important Concept / Question'}
+        </p>
+        <p className="text-xs text-slate-200 truncate">
+          Focus on the board: {title}
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={() => setDismissed(true)}
+        className="rounded-lg p-1 text-slate-300 hover:bg-white/10 cursor-pointer"
+        aria-label="Dismiss focus reminder"
+      >
+        <X className="h-4 w-4" />
+      </button>
+    </div>
+  );
+}
+
 interface BlockPlayerProps {
   block: LectureBlock;
   revealStep: number;
@@ -44,6 +110,7 @@ interface BlockPlayerProps {
   activeRound?: number;
   showAllContentSteps?: boolean;
   showNepControls?: boolean;
+  isStudentView?: boolean;
   animateTransition?: boolean;
   isTimerExpired: boolean;
   isSessionLive: boolean;
@@ -59,6 +126,7 @@ export function BlockPlayer({
   activeRound = 1,
   showAllContentSteps = false,
   showNepControls = false,
+  isStudentView = false,
   animateTransition = true,
   isTimerExpired,
   isSessionLive,
@@ -384,111 +452,162 @@ export function BlockPlayer({
   );
 
   // 1. CONTENT SLIDE
-  if (block.type === 'content') {
-    const data = block.content_json as ContentBlockData;
-    const bullets = data.revealBullets ?? [];
-    const visibleCount = showAllContentSteps
-      ? bullets.length
-      : Math.min(bullets.length, Math.max(0, revealStep));
-    const useSpotlight = (data.bulletAnimation ?? 'spotlight') === 'spotlight';
+  const renderBlockContent = () => {
+    if (block.type === 'content') {
+      const data = block.content_json as ContentBlockData;
+      const bullets = data.revealBullets ?? [];
+      const visibleCount = showAllContentSteps
+        ? bullets.length
+        : Math.min(bullets.length, Math.max(0, revealStep));
+      const useSpotlight = (data.bulletAnimation ?? 'spotlight') === 'spotlight';
 
-    const ToneIcon =
-      data.calloutTone === 'warning'
-        ? AlertTriangle
-        : data.calloutTone === 'tip'
-          ? Lightbulb
-          : Info;
+      // Carry over the latest uploaded step diagram, or fall back to base imageDataUrl
+      const stepImgs = Array.isArray(data.stepImages) ? data.stepImages : [];
+      let effectiveImageUrl = data.imageDataUrl ?? '';
+      for (let i = 0; i < visibleCount; i += 1) {
+        const candidate = stepImgs[i]?.trim();
+        if (candidate) effectiveImageUrl = candidate;
+      }
 
-    return (
-      <div className={`space-y-5 ${transitionCls}`}>
-        {data.imageDataUrl && (
-          <figure className="rounded-xl border border-[var(--border-subtle)] bg-black/5 dark:bg-white/5 overflow-hidden">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={data.imageDataUrl}
-              alt={data.imageCaption || block.title}
-              className="w-full max-h-[480px] object-contain mx-auto"
-            />
-            {data.imageCaption && (
-              <figcaption className="px-4 py-2 text-xs text-center text-[var(--text-secondary)]">
-                {data.imageCaption}
-              </figcaption>
-            )}
-          </figure>
-        )}
+      const imageLayout: ImageLayout = data.imageLayout ?? 'top';
+      const rawScale =
+        typeof data.imageScalePct === 'number'
+          ? data.imageScalePct
+          : imageLayout === 'top'
+            ? 100
+            : 45;
+      const imageScalePct = Math.max(25, Math.min(100, rawScale));
+      const sideBasisPct = Math.min(72, Math.max(25, imageScalePct));
 
-        {data.markdown && <MarkdownRenderer content={data.markdown} />}
+      const ToneIcon =
+        data.calloutTone === 'warning'
+          ? AlertTriangle
+          : data.calloutTone === 'tip'
+            ? Lightbulb
+            : Info;
 
-        {bullets.length > 0 && (
-          <div className="space-y-2.5 pt-1">
-            <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              <span>Key Takeaways</span>
-              <span>
-                {visibleCount} / {bullets.length} revealed
-              </span>
-            </div>
+      const diagramFigure = effectiveImageUrl ? (
+        <figure
+          className="rounded-xl border border-[var(--border-subtle)] bg-black/5 dark:bg-white/5 overflow-hidden mx-auto"
+          style={
+            imageLayout === 'top'
+              ? { width: `${imageScalePct}%`, maxWidth: '100%' }
+              : { width: '100%' }
+          }
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={effectiveImageUrl}
+            alt={data.imageCaption || block.title}
+            className="w-full max-h-[500px] object-contain mx-auto"
+          />
+          {data.imageCaption && (
+            <figcaption className="px-4 py-2 text-xs text-center text-[var(--text-secondary)]">
+              {data.imageCaption}
+            </figcaption>
+          )}
+        </figure>
+      ) : null;
 
-            {visibleCount === 0 ? (
-              <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--surface-muted)] px-4 py-3 text-xs text-[var(--text-secondary)]">
-                Instructor will step through key points shortly...
+      const mainStepsAndBody = (
+        <div className="min-w-0 flex-1 space-y-5">
+          {data.markdown && <MarkdownRenderer content={data.markdown} />}
+
+          {bullets.length > 0 && (
+            <div className="space-y-2.5 pt-1">
+              <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                <span>Key Takeaways &amp; Derivation Steps</span>
+                <span>
+                  {visibleCount} / {bullets.length} revealed
+                </span>
               </div>
-            ) : (
-              <ul className="space-y-2">
-                {bullets.slice(0, visibleCount).map((bullet, idx) => {
-                  const isNewest = idx === visibleCount - 1 && !showAllContentSteps;
-                  const dimmed = useSpotlight && visibleCount > 1 && !isNewest;
 
-                  return (
-                    <li
-                      key={idx}
-                      className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm transition-all duration-300 ${
-                        isNewest
-                          ? 'border-[#F59E0B] dark:border-[#FACC15] bg-[#F59E0B]/10 shadow-xs'
-                          : dimmed
-                            ? 'border-[var(--border-subtle)] bg-[var(--surface-muted)] opacity-55'
-                            : 'border-[var(--border-subtle)] bg-[var(--surface-muted)]'
-                      }`}
-                    >
-                      <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#F59E0B] dark:bg-[#FACC15] text-[11px] font-bold text-[#0F172A]">
-                        {idx + 1}
-                      </span>
-                      <div className="flex-1 min-w-0">
-                        <MarkdownRenderer content={bullet} />
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        )}
+              {visibleCount === 0 ? (
+                <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--surface-muted)] px-4 py-3 text-xs text-[var(--text-secondary)]">
+                  Instructor will step through key points shortly...
+                </div>
+              ) : (
+                <ul className="space-y-2.5">
+                  {bullets.slice(0, visibleCount).map((bullet, idx) => {
+                    const isNewest = idx === visibleCount - 1 && !showAllContentSteps;
+                    const dimmed = useSpotlight && visibleCount > 1 && !isNewest;
 
-        {(data.calloutTitle || data.calloutBody) && (
-          <div
-            className={`rounded-xl border p-4 flex items-start gap-3 ${
-              data.calloutTone === 'warning'
-                ? 'border-rose-300 bg-rose-50/70 dark:border-rose-700/50 dark:bg-rose-950/30'
-                : data.calloutTone === 'tip'
-                  ? 'border-emerald-300 bg-emerald-50/70 dark:border-emerald-700/50 dark:bg-emerald-950/30'
-                  : 'border-[#F59E0B]/50 bg-[#F59E0B]/10 dark:border-[#FACC15]/40 dark:bg-[#FACC15]/10'
-            }`}
-          >
-            <ToneIcon className="h-5 w-5 shrink-0 mt-0.5 text-[#F59E0B] dark:text-[#FACC15]" />
-            <div className="space-y-1 text-sm min-w-0 flex-1">
-              {data.calloutTitle && (
-                <p className="font-bold text-[var(--text-primary)]">
-                  {data.calloutTitle}
-                </p>
+                    return (
+                      <li
+                        key={idx}
+                        className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm transition-all duration-300 ${
+                          isNewest
+                            ? 'border-[#F59E0B] dark:border-[#FACC15] bg-[#F59E0B]/10 shadow-xs'
+                            : dimmed
+                              ? 'border-[var(--border-subtle)] bg-[var(--surface-muted)] opacity-60'
+                              : 'border-[var(--border-subtle)] bg-[var(--surface-muted)]'
+                        }`}
+                      >
+                        <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#F59E0B] dark:bg-[#FACC15] text-[11px] font-bold text-[#0F172A]">
+                          {idx + 1}
+                        </span>
+                        <div className="flex-1 min-w-0 overflow-x-auto">
+                          <MarkdownRenderer content={bullet} />
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
               )}
-              {data.calloutBody && <MarkdownRenderer content={data.calloutBody} />}
+            </div>
+          )}
+
+          {(data.calloutTitle || data.calloutBody) && (
+            <div
+              className={`rounded-xl border p-4 flex items-start gap-3 ${
+                data.calloutTone === 'warning'
+                  ? 'border-rose-300 bg-rose-50/70 dark:border-rose-700/50 dark:bg-rose-950/30'
+                  : data.calloutTone === 'tip'
+                    ? 'border-emerald-300 bg-emerald-50/70 dark:border-emerald-700/50 dark:bg-emerald-950/30'
+                    : 'border-[#F59E0B]/50 bg-[#F59E0B]/10 dark:border-[#FACC15]/40 dark:bg-[#FACC15]/10'
+              }`}
+            >
+              <ToneIcon className="h-5 w-5 shrink-0 mt-0.5 text-[#F59E0B] dark:text-[#FACC15]" />
+              <div className="space-y-1 text-sm min-w-0 flex-1">
+                {data.calloutTitle && (
+                  <p className="font-bold text-[var(--text-primary)]">
+                    {data.calloutTitle}
+                  </p>
+                )}
+                {data.calloutBody && <MarkdownRenderer content={data.calloutBody} />}
+              </div>
+            </div>
+          )}
+
+          {renderNepAssist()}
+        </div>
+      );
+
+      if (diagramFigure && (imageLayout === 'left' || imageLayout === 'right')) {
+        return (
+          <div className={`space-y-5 ${transitionCls}`}>
+            <div
+              style={{ '--diagram-basis': `${sideBasisPct}%` } as React.CSSProperties}
+              className={`flex flex-col gap-5 items-start ${
+                imageLayout === 'right' ? 'md:flex-row-reverse' : 'md:flex-row'
+              }`}
+            >
+              <div className="w-full md:[flex:0_0_var(--diagram-basis)] md:sticky md:top-16">
+                {diagramFigure}
+              </div>
+              {mainStepsAndBody}
             </div>
           </div>
-        )}
+        );
+      }
 
-        {renderNepAssist()}
-      </div>
-    );
-  }
+      return (
+        <div className={`space-y-5 ${transitionCls}`}>
+          {diagramFigure}
+          {mainStepsAndBody}
+        </div>
+      );
+    }
 
   // 2. EMBED (3D / Interactive HTML with synced step bridge)
   if (block.type === 'embed') {
@@ -1166,4 +1285,45 @@ export function BlockPlayer({
   }
 
   return null;
+  };
+
+  const importance: ImportanceLevel = meta.importanceLevel ?? 'none';
+
+  return (
+    <>
+      {isStudentView && (importance === 'important' || importance === 'most_important') && (
+        <ImportanceFocusToast
+          key={block.id}
+          importance={importance}
+          title={block.title}
+        />
+      )}
+
+      {(importance === 'important' || importance === 'most_important') && (
+        <div
+          className={`mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs font-extrabold ${
+            importance === 'most_important'
+              ? 'border-rose-500/60 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+              : 'border-[#F59E0B]/70 bg-[#F59E0B]/15 text-amber-800 dark:text-[#FACC15]'
+          }`}
+        >
+          <span className="inline-flex items-center gap-1.5 uppercase tracking-wider">
+            {importance === 'most_important' ? (
+              <AlertOctagon className="h-4 w-4 shrink-0" />
+            ) : (
+              <Star className="h-4 w-4 shrink-0" />
+            )}
+            {importance === 'most_important'
+              ? 'MOST IMP — High-Yield Exam Priority'
+              : 'IMP — Important Topic / Question'}
+          </span>
+          <span className="rounded-md bg-[#F59E0B] dark:bg-[#FACC15] px-2 py-0.5 text-[10px] font-black text-[#0F172A]">
+            IMP
+          </span>
+        </div>
+      )}
+
+      {renderBlockContent()}
+    </>
+  );
 }

@@ -108,12 +108,21 @@ export function SlideDeckImporterModal({
         chosen.map((d) => ({
           type: d.type,
           title: d.title,
-          points: 0,
+          points: d.points ?? 0,
           content_json: {
-            markdown: d.markdown,
-            revealBullets: d.bullets,
-            imageDataUrl: d.imageDataUrl,
+            ...(d.extraContent ?? {}),
+            ...(d.type === 'content'
+              ? {
+                  markdown: d.markdown,
+                  revealBullets: d.bullets,
+                  imageDataUrl: d.imageDataUrl,
+                  imageLayout: d.imageLayout,
+                  imageScalePct: d.imageScalePct,
+                }
+              : {}),
             speakerNotes: d.speakerNotes,
+            intuitionMarkdown: d.intuitionMarkdown,
+            importanceLevel: d.importanceLevel ?? 'none',
             transition,
             bulletAnimation: 'spotlight',
           },
@@ -319,11 +328,23 @@ export function SlideDeckImporterModal({
                       <span className="text-xs font-bold truncate">
                         {idx + 1}. {d.title}
                       </span>
-                      {d.selected ? (
-                        <CheckSquare className="h-4 w-4 shrink-0 text-amber-600 dark:text-[#FACC15]" />
-                      ) : (
-                        <Square className="h-4 w-4 shrink-0" />
-                      )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {d.importanceLevel && d.importanceLevel !== 'none' && (
+                          <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-700 dark:text-rose-300">
+                            {d.importanceLevel === 'most_important' ? 'MOST IMP' : 'IMP'}
+                          </span>
+                        )}
+                        {d.type !== 'content' && (
+                          <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-sky-700 dark:text-sky-300">
+                            {d.type}
+                          </span>
+                        )}
+                        {d.selected ? (
+                          <CheckSquare className="h-4 w-4 text-amber-600 dark:text-[#FACC15]" />
+                        ) : (
+                          <Square className="h-4 w-4" />
+                        )}
+                      </div>
                     </div>
                     {d.imageDataUrl && (
                       // eslint-disable-next-line @next/next/no-img-element

@@ -49,7 +49,14 @@ export async function PATCH(request: Request) {
     .single();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: /schema cache|does not exist|Could not find the table/i.test(error.message)
+          ? `${error.message} — Fix: Open Supabase Dashboard -> SQL Editor, paste supabase/RUN_THIS_ALL_IN_ONE.sql, and click Run.`
+          : error.message,
+      },
+      { status: 500 }
+    );
   }
 
   return NextResponse.json({

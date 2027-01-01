@@ -131,6 +131,7 @@ export async function PATCH(request: Request) {
     title?: string;
     visibility?: LectureVisibility;
     is_live?: boolean;
+    is_exam_mode?: boolean;
     active_round?: number;
     current_block_id?: string | null;
     reveal_step?: number;
@@ -173,12 +174,15 @@ export async function PATCH(request: Request) {
 
   // Enforce: one faculty visits only one classroom at a time + single/parallel classroom concurrency
   if (body.is_live === true) {
-    const { data: otherLive } = await db
-      .from('lectures')
-      .select('id, title, classroom_id')
-      .eq('is_live', true)
-      .eq('owner_id', auth.user.id)
-      .neq('classroom_id', targetClassroomId);
+    const { data: otherLive } =
+      'owner_id' in existingLecture
+        ? await db
+            .from('lectures')
+            .select('id, title, classroom_id')
+            .eq('is_live', true)
+            .eq('owner_id', auth.user.id)
+            .neq('classroom_id', targetClassroomId)
+        : { data: null };
 
     if (otherLive && otherLive.length > 0) {
       if (!body.forceEndOtherClassroomLive) {
@@ -248,6 +252,9 @@ export async function PATCH(request: Request) {
     patch.visibility = body.visibility;
   }
   if (typeof body.is_live === 'boolean') patch.is_live = body.is_live;
+  if (typeof body.is_exam_mode === 'boolean') {
+    patch.is_exam_mode = body.is_exam_mode;
+  }
   if (typeof body.active_round === 'number') {
     patch.active_round = Math.max(1, Math.min(5, body.active_round));
   }
@@ -263,18 +270,67 @@ export async function PATCH(request: Request) {
     patch.timer_paused_remaining_ms = body.timer_paused_remaining_ms;
   }
 
-  const { data: lecture, error } = await db
+  if (Object.keys(patch).length === 0) {
+    return NextResponse.json({ lecture: existingLecture });
+  }
+
+  let { data: lecture, error } = await db
     .from('lectures')
     .update(patch)
     .eq('id', body.id)
     .select('*')
     .single();
 
+  const OPTIONAL_LECTURE_COLS = [
+    'is_exam_mode',
+    'active_round',
+    'course_id',
+    'owner_id',
+    'visibility',
+    'timer_paused_remaining_ms',
+  ] as const;
+
+  let schemaWarning: string | undefined;
+
+  if (
+    error &&
+    /schema cache|does not exist|active_round|is_exam_mode|course_id|owner_id|visibility|timer_paused_remaining_ms/i.test(
+      error.message
+    )
+  ) {
+    schemaWarning =
+      'Some advanced lecture columns are missing in Supabase. Run supabase/RUN_THIS_ALL_IN_ONE.sql in Supabase SQL Editor.';
+    const fallbackPatch = { ...patch };
+    for (const col of OPTIONAL_LECTURE_COLS) {
+      delete fallbackPatch[col];
+    }
+
+    if (Object.keys(fallbackPatch).length > 0) {
+      ({ data: lecture, error } = await db
+        .from('lectures')
+        .update(fallbackPatch)
+        .eq('id', body.id)
+        .select('*')
+        .single());
+    } else {
+      lecture = {
+        ...existingLecture,
+        ...(typeof body.is_exam_mode === 'boolean'
+          ? { is_exam_mode: body.is_exam_mode }
+          : {}),
+        ...(typeof body.active_round === 'number'
+          ? { active_round: Math.max(1, Math.min(5, body.active_round)) }
+          : {}),
+      };
+      error = null;
+    }
+  }
+
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  return NextResponse.json({ lecture });
+  return NextResponse.json({ lecture, schemaWarning });
 }
 
 export async function DELETE(request: Request) {

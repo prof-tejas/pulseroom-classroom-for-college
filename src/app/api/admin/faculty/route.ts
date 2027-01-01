@@ -6,6 +6,16 @@ import type { UserRole } from '@/types/database';
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
+const SCHEMA_HINT =
+  'Run supabase/RUN_THIS_ALL_IN_ONE.sql in Supabase Dashboard -> SQL Editor and click Run.';
+
+function withSchemaHint(message: string): string {
+  if (/schema cache|does not exist|Could not find the table/i.test(message)) {
+    return `${message} — Fix: ${SCHEMA_HINT}`;
+  }
+  return message;
+}
+
 function makeInviteCode(prefix = 'FAC'): string {
   let out = `${prefix}-`;
   for (let i = 0; i < 6; i += 1) {
@@ -38,12 +48,13 @@ export async function GET() {
     ]);
 
   if (usersErr) {
-    return NextResponse.json({ error: usersErr.message }, { status: 500 });
+    return NextResponse.json({ error: withSchemaHint(usersErr.message) }, { status: 500 });
   }
 
   return NextResponse.json({
     users: users ?? [],
     invites: invErr ? [] : (invites ?? []),
+    schemaWarning: invErr ? withSchemaHint(invErr.message) : null,
   });
 }
 
@@ -125,7 +136,14 @@ export async function POST(request: Request) {
     .single();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: /schema cache|does not exist|Could not find the table/i.test(error.message)
+          ? `${error.message} — Fix: Open Supabase Dashboard -> SQL Editor, paste supabase/RUN_THIS_ALL_IN_ONE.sql, and click Run.`
+          : error.message,
+      },
+      { status: 500 }
+    );
   }
 
   return NextResponse.json({ invite });

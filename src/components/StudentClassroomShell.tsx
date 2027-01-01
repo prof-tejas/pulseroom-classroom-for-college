@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { RealtimePostgresChangesPayload } from '@supabase/supabase-js';
@@ -13,8 +13,10 @@ import {
   LogOut,
   PanelLeft,
   Radio,
+  ShieldCheck,
   Sparkles,
   Trophy,
+  Unlock,
   User,
   X,
   Zap,
@@ -46,6 +48,7 @@ import type {
   Lecture,
   LectureBlock,
   LibraryItem,
+  PresentationMetadata,
   Profile,
   StudentChecklistProgress,
   StudentNote,
@@ -130,7 +133,13 @@ export function StudentClassroomShell({
     () => initialActiveLecture?.id ?? null
   );
   const [manualBlockId, setManualBlockId] = useState<string | null>(null);
-  const [extraUnlockedIds, setExtraUnlockedIds] = useState<string[]>([]);
+
+  // Track instructor's last pushed slide per lecture so jumps (forward OR backward) immediately sync students
+  const prevInstructorBlockRef = useRef<Record<string, string | null>>({
+    ...(initialActiveLecture
+      ? { [initialActiveLecture.id]: initialActiveLecture.current_block_id ?? null }
+      : {}),
+  });
 
   const liveLectures = useMemo(
     () => lectures.filter((l) => l.is_live),
@@ -174,15 +183,23 @@ export function StudentClassroomShell({
   const liveBlockId =
     activeLecture?.current_block_id ?? activeLectureBlocks[0]?.id ?? null;
 
+  const isExamMode = Boolean(activeLecture?.is_exam_mode);
+
   const unlockedBlockIds = useMemo(() => {
-    const set = new Set<string>(extraUnlockedIds);
+    const set = new Set<string>();
+    if (isExamMode) {
+      // Exam On mode: unlock all slides in the active lecture
+      activeLectureBlocks.forEach((b) => set.add(b.id));
+      return set;
+    }
+    // Lecture On mode: unlock slides up to and including the live pushed slide
     if (liveBlockId) set.add(liveBlockId);
     const liveIdx = activeLectureBlocks.findIndex((b) => b.id === liveBlockId);
     activeLectureBlocks.forEach((b, idx) => {
       if (liveIdx === -1 || idx <= liveIdx) set.add(b.id);
     });
     return set;
-  }, [extraUnlockedIds, activeLectureBlocks, liveBlockId]);
+  }, [isExamMode, activeLectureBlocks, liveBlockId]);
 
   const effectiveViewingBlockId =
     manualBlockId && activeLectureBlocks.some((b) => b.id === manualBlockId)
@@ -260,9 +277,13 @@ export function StudentClassroomShell({
       setKickMode((prev) => (prev === 'blocked' ? null : prev));
 
       const nextLive = data.lectures.find((l) => l.is_live) ?? data.lectures[0];
-      if (nextLive?.current_block_id) {
-        const cid = nextLive.current_block_id;
-        setExtraUnlockedIds((prev) => (prev.includes(cid) ? prev : [...prev, cid]));
+      if (nextLive) {
+        const nextBlockId = nextLive.current_block_id ?? null;
+        const prevBlockId = prevInstructorBlockRef.current[nextLive.id];
+        if (prevBlockId !== undefined && prevBlockId !== nextBlockId) {
+          setManualBlockId(null);
+        }
+        prevInstructorBlockRef.current[nextLive.id] = nextBlockId;
       }
     } catch {
       // Ignore transient network errors
@@ -325,6 +346,33 @@ export function StudentClassroomShell({
       )
       .on(
         'broadcast',
+        { event: 'ink_replace' },
+        ({ payload }: { payload?: { lectureId?: string; strokes?: InkStroke[] } }) => {
+          if (payload?.lectureId && activeLecture?.id && payload.lectureId !== activeLecture.id) {
+            return;
+          }
+          if (Array.isArray(payload?.strokes)) {
+            setInkStrokes(payload.strokes);
+          }
+        }
+      )
+      .on(
+        'broadcast',
+        { event: 'exam_mode_toggle' },
+        ({ payload }: { payload?: { lectureId?: string; isExamMode?: boolean } }) => {
+          if (typeof payload?.isExamMode === 'boolean' && payload?.lectureId) {
+            setLectures((prev) =>
+              prev.map((l) =>
+                l.id === payload.lectureId
+                  ? { ...l, is_exam_mode: payload.isExamMode }
+                  : l
+              )
+            );
+          }
+        }
+      )
+      .on(
+        'broadcast',
         { event: 'ink_clear' },
         ({ payload }: { payload?: { lectureId?: string } }) => {
           if (payload?.lectureId && activeLecture?.id && payload.lectureId !== activeLecture.id) {
@@ -373,12 +421,12 @@ export function StudentClassroomShell({
             setLectures((prev) =>
               prev.map((l) => (l.id === updated.id ? updated : l))
             );
-            if (updated.current_block_id) {
-              const cid = updated.current_block_id;
-              setExtraUnlockedIds((prev) =>
-                prev.includes(cid) ? prev : [...prev, cid]
-              );
+            const nextBlockId = updated.current_block_id ?? null;
+            const prevBlockId = prevInstructorBlockRef.current[updated.id];
+            if (prevBlockId !== nextBlockId) {
+              setManualBlockId(null);
             }
+            prevInstructorBlockRef.current[updated.id] = nextBlockId;
             if (updated.reveal_answer) {
               void refreshState();
             }
@@ -597,13 +645,39 @@ export function StudentClassroomShell({
           </div>
         </div>
 
-        {/* Center: Live Countdown Timer */}
-        <div className="flex items-center justify-center">
+        {/* Center: Live Countdown Timer & Mode Pill */}
+        <div className="flex items-center justify-center gap-2">
           <CountdownPill
             timerEndsAt={activeLecture?.timer_ends_at ?? null}
             pausedRemainingMs={activeLecture?.timer_paused_remaining_ms ?? null}
             onExpiredChange={setIsTimerExpired}
           />
+          {activeLecture && (
+            <span
+              className={`hidden sm:inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+                isExamMode
+                  ? 'bg-rose-500 text-white'
+                  : 'bg-white/10 border border-white/15 text-emerald-200'
+              }`}
+              title={
+                isExamMode
+                  ? 'Exam On: All slides unlocked'
+                  : 'Lecture On: Future slides locked'
+              }
+            >
+              {isExamMode ? (
+                <>
+                  <Unlock className="h-3 w-3" />
+                  Exam On
+                </>
+              ) : (
+                <>
+                  <ShieldCheck className="h-3 w-3" />
+                  Lecture On
+                </>
+              )}
+            </span>
+          )}
         </div>
 
         {/* Right: Hot Streak + Points Pill / Leaderboard + Theme Toggle + Logout */}
@@ -715,7 +789,10 @@ export function StudentClassroomShell({
               activeLectureBlocks.map((b, index) => {
                 const isLive = b.id === liveBlockId && activeLecture?.is_live;
                 const isSelected = b.id === viewingBlock?.id;
+                const imp = (b.content_json as PresentationMetadata | undefined)
+                  ?.importanceLevel;
                 const isUnlocked =
+                  isExamMode ||
                   unlockedBlockIds.has(b.id) ||
                   b.id === liveBlockId ||
                   isStaffRole(profile.role);
@@ -747,6 +824,17 @@ export function StudentClassroomShell({
                       </span>
                     </div>
                     <div className="shrink-0 flex items-center gap-1">
+                      {(imp === 'important' || imp === 'most_important') && (
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold ${
+                            imp === 'most_important'
+                              ? 'bg-rose-500 text-white'
+                              : 'bg-[#F59E0B] text-[#0F172A]'
+                          }`}
+                        >
+                          IMP
+                        </span>
+                      )}
                       {isLive ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-bold text-white">
                           LIVE
@@ -913,6 +1001,7 @@ export function StudentClassroomShell({
                       activeRound={viewingBlock.id === liveBlockId ? activeRound : 1}
                       showAllContentSteps={viewingBlock.id !== liveBlockId}
                       showNepControls={true}
+                      isStudentView={true}
                       isTimerExpired={
                         viewingBlock.id === liveBlockId ? isTimerExpired : false
                       }

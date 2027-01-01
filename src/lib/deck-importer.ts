@@ -1,4 +1,9 @@
-import type { BlockType, SlideTransitionType } from '@/types/database';
+import type {
+  BlockType,
+  ImageLayout,
+  ImportanceLevel,
+  SlideTransitionType,
+} from '@/types/database';
 
 export interface ImportedSlideDraft {
   id: string;
@@ -8,7 +13,13 @@ export interface ImportedSlideDraft {
   markdown: string;
   bullets: string[];
   speakerNotes?: string;
+  intuitionMarkdown?: string;
+  importanceLevel?: ImportanceLevel;
+  imageLayout?: ImageLayout;
+  imageScalePct?: number;
   imageDataUrl?: string;
+  points?: number;
+  extraContent?: Record<string, unknown>;
   transition: SlideTransitionType;
 }
 
@@ -263,6 +274,56 @@ export async function parseImagesToSlides(
   return drafts;
 }
 
+function parseStepsBlock(stepsText: string): string[] {
+  const lines = stepsText.split('\n');
+  const steps: string[] = [];
+  let current: string[] = [];
+  let inFence = false;
+  let inMath = false;
+
+  const isNewStepStart = (line: string): string | null => {
+    const numMatch = line.match(/^\s*(?:Step\s+\d+\s*[:.-]|\d+[.)])\s+(.*)$/i);
+    if (numMatch) return numMatch[1];
+    const dashStepMatch = line.match(/^\s*[-*]\s+\*\*Step\s*\d*[:.]?\*\*\s*(.*)$/i);
+    if (dashStepMatch) return `**Step:** ${dashStepMatch[1]}`;
+    const bulletMatch = line.match(/^\s*[-*]\s+(.*)$/);
+    if (bulletMatch && current.length === 0) return bulletMatch[1];
+    if (/^\s*[-*]\s+(?!\s)/.test(line) && current.length > 0 && !line.trim().startsWith('|')) {
+      return line.replace(/^\s*[-*]\s+/, '');
+    }
+    return null;
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith('```')) inFence = !inFence;
+    if (trimmed === '$$') inMath = !inMath;
+
+    if (!inFence && !inMath) {
+      const started = isNewStepStart(rawLine);
+      if (started !== null) {
+        if (current.length > 0) {
+          steps.push(current.join('\n').trim());
+        }
+        current = [started];
+        continue;
+      }
+    }
+
+    if (current.length > 0) {
+      current.push(rawLine.replace(/^\s{2,4}/, ''));
+    } else if (trimmed) {
+      current.push(trimmed);
+    }
+  }
+
+  if (current.length > 0) {
+    steps.push(current.join('\n').trim());
+  }
+
+  return steps.filter(Boolean);
+}
+
 export function parseMarkdownToSlides(
   rawMarkdown: string,
   defaultTransition: SlideTransitionType = 'slide'
@@ -270,26 +331,267 @@ export function parseMarkdownToSlides(
   const trimmed = rawMarkdown.trim();
   if (!trimmed) return [];
 
-  const chunks = trimmed.includes('\n---')
-    ? trimmed.split(/\n---+\s*\n/g)
-    : trimmed.split(/\n(?=# )/g);
+  const chunks =
+    trimmed.includes('\n---') || trimmed.startsWith('---')
+      ? trimmed.split(/\n---+\s*\n/g)
+      : trimmed.split(/\n(?=# )/g);
 
   return chunks
     .map((chunk) => chunk.trim())
     .filter(Boolean)
     .map((chunk, i) => {
-      const lines = chunk.split('\n');
-      const headingLine = lines.find((l) => /^#{1,3}\s+/.test(l.trim()));
-      const title = headingLine
-        ? headingLine.replace(/^#{1,3}\s+/, '').trim()
-        : `Slide ${i + 1}`;
+      let working = chunk;
+
+      // Detect Importance tag
+      let importanceLevel: ImportanceLevel = 'none';
+      if (/\[(MOST\s*IMP|PRIORITY:\s*MOST\s*IMP)\]/i.test(working)) {
+        importanceLevel = 'most_important';
+        working = working.replace(/\[(MOST\s*IMP|PRIORITY:\s*MOST\s*IMP)\]/gi, '');
+      } else if (/\[(IMP|PRIORITY:\s*IMP)\]/i.test(working)) {
+        importanceLevel = 'important';
+        working = working.replace(/\[(IMP|PRIORITY:\s*IMP)\]/gi, '');
+      }
+
+      // Detect Layout + scale directive e.g. [LAYOUT: right 45%]
+      let imageLayout: ImageLayout = 'top';
+      let imageScalePct: number | undefined;
+      const layoutMatch = working.match(
+        /\[LAYOUT:\s*(left|right|top)(?:\s+(\d{2,3})%?)?\s*\]/i
+      );
+      if (layoutMatch) {
+        imageLayout = layoutMatch[1].toLowerCase() as ImageLayout;
+        if (layoutMatch[2]) {
+          imageScalePct = Math.max(25, Math.min(100, Number(layoutMatch[2])));
+        }
+        working = working.replace(layoutMatch[0], '');
+      }
+
+      // Detect optional points
+      let points: number | undefined;
+      const ptsMatch = working.match(/\[POINTS:\s*(\d+)\s*\]/i);
+      if (ptsMatch) {
+        points = Number(ptsMatch[1]);
+        working = working.replace(ptsMatch[0], '');
+      }
+
+      // Detect interactive block type tag
+      let type: BlockType = 'content';
+      const typeMatch = working.match(
+        /\[(?:TYPE:\s*)?(SCQ|MCQ|TF|TRUE_FALSE|NAT|POLL|CONTENT)\]/i
+      );
+      if (typeMatch) {
+        const tag = typeMatch[1].toUpperCase();
+        if (tag === 'SCQ') type = 'scq';
+        else if (tag === 'MCQ') type = 'mcq';
+        else if (tag === 'TF' || tag === 'TRUE_FALSE') type = 'true_false';
+        else if (tag === 'NAT') type = 'nat';
+        else if (tag === 'POLL') type = 'poll';
+        working = working.replace(typeMatch[0], '');
+      }
+
+      const lines = working.trim().split('\n');
+      const headingIdx = lines.findIndex((l) => /^#{1,3}\s+/.test(l.trim()));
+      const title =
+        headingIdx >= 0
+          ? lines[headingIdx].replace(/^#{1,3}\s+/, '').trim()
+          : `Slide ${i + 1}`;
+      const bodyWithoutHeading =
+        headingIdx >= 0
+          ? [...lines.slice(0, headingIdx), ...lines.slice(headingIdx + 1)]
+              .join('\n')
+              .trim()
+          : working.trim();
+
+      // Extract [NOTES] and [INTUITION] sections if present
+      let speakerNotes: string | undefined;
+      let intuitionMarkdown: string | undefined;
+      let bodyText = bodyWithoutHeading;
+
+      const notesSplit = bodyText.split(/\n\[NOTES\]\s*\n/i);
+      if (notesSplit.length > 1) {
+        bodyText = notesSplit[0].trim();
+        speakerNotes = notesSplit.slice(1).join('\n').trim();
+      }
+
+      const intuitionSplit = bodyText.split(/\n\[INTUITION\]\s*\n/i);
+      if (intuitionSplit.length > 1) {
+        bodyText = intuitionSplit[0].trim();
+        intuitionMarkdown = intuitionSplit.slice(1).join('\n').trim();
+      }
+
+      // Parse quiz types cleanly
+      if (type === 'scq' || type === 'mcq' || type === 'poll') {
+        const optionLines: string[] = [];
+        const correctIndices: number[] = [];
+        const promptLines: string[] = [];
+        let explanation: string | undefined;
+
+        for (const line of bodyText.split('\n')) {
+          const checkOpt = line.match(/^\s*[-*]\s+\[( |x|X)\]\s+(.*)$/);
+          const plainOpt =
+            type === 'poll' ? line.match(/^\s*[-*]\s+(.*)$/) : null;
+          const expMatch = line.match(/^Explanation:\s*(.*)$/i);
+          if (expMatch) {
+            explanation = expMatch[1].trim();
+          } else if (checkOpt) {
+            const idx = optionLines.length;
+            optionLines.push(checkOpt[2].trim());
+            if (checkOpt[1].toLowerCase() === 'x') correctIndices.push(idx);
+          } else if (plainOpt) {
+            optionLines.push(plainOpt[1].trim());
+          } else {
+            promptLines.push(line);
+          }
+        }
+
+        return {
+          id: `md-${i}-${Date.now()}`,
+          selected: true,
+          type,
+          title,
+          markdown: '',
+          bullets: [],
+          speakerNotes,
+          intuitionMarkdown,
+          importanceLevel,
+          points: points ?? (type === 'poll' ? 0 : 10),
+          extraContent:
+            type === 'poll'
+              ? {
+                  prompt: promptLines.join('\n').trim() || title,
+                  options: optionLines.length >= 2 ? optionLines : ['Yes', 'No'],
+                }
+              : type === 'mcq'
+                ? {
+                    prompt: promptLines.join('\n').trim() || title,
+                    options: optionLines.length >= 2 ? optionLines : ['Option A', 'Option B'],
+                    correctIndices: correctIndices.length ? correctIndices : [0],
+                    explanation,
+                  }
+                : {
+                    prompt: promptLines.join('\n').trim() || title,
+                    options: optionLines.length >= 2 ? optionLines : ['Option A', 'Option B'],
+                    correctIndex: correctIndices[0] ?? 0,
+                    explanation,
+                  },
+          transition: defaultTransition,
+        };
+      }
+
+      if (type === 'true_false') {
+        let correctBoolean = true;
+        let explanation: string | undefined;
+        const promptLines: string[] = [];
+        for (const line of bodyText.split('\n')) {
+          const ansMatch = line.match(/^Answer:\s*(true|false)\s*$/i);
+          const expMatch = line.match(/^Explanation:\s*(.*)$/i);
+          if (ansMatch) correctBoolean = ansMatch[1].toLowerCase() === 'true';
+          else if (expMatch) explanation = expMatch[1].trim();
+          else promptLines.push(line);
+        }
+        return {
+          id: `md-${i}-${Date.now()}`,
+          selected: true,
+          type: 'true_false',
+          title,
+          markdown: '',
+          bullets: [],
+          speakerNotes,
+          intuitionMarkdown,
+          importanceLevel,
+          points: points ?? 10,
+          extraContent: {
+            prompt: promptLines.join('\n').trim() || title,
+            correctBoolean,
+            explanation,
+          },
+          transition: defaultTransition,
+        };
+      }
+
+      if (type === 'nat') {
+        let mode: 'text' | 'numeric' = 'text';
+        let acceptedAnswers: string[] = [];
+        let numericAnswer: number | undefined;
+        let tolerance = 0.05;
+        let explanation: string | undefined;
+        const promptLines: string[] = [];
+        for (const line of bodyText.split('\n')) {
+          const modeMatch = line.match(/^Mode:\s*(text|numeric)\s*$/i);
+          const accMatch = line.match(/^Accepted:\s*(.*)$/i);
+          const tolMatch = line.match(/^Tolerance:\s*([\d.]+)\s*$/i);
+          const expMatch = line.match(/^Explanation:\s*(.*)$/i);
+          if (modeMatch) mode = modeMatch[1].toLowerCase() as 'text' | 'numeric';
+          else if (accMatch) {
+            acceptedAnswers = accMatch[1]
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean);
+            const firstNum = Number(acceptedAnswers[0]);
+            if (Number.isFinite(firstNum) && mode === 'numeric') {
+              numericAnswer = firstNum;
+            }
+          } else if (tolMatch) tolerance = Number(tolMatch[1]) || 0.05;
+          else if (expMatch) explanation = expMatch[1].trim();
+          else promptLines.push(line);
+        }
+        return {
+          id: `md-${i}-${Date.now()}`,
+          selected: true,
+          type: 'nat',
+          title,
+          markdown: '',
+          bullets: [],
+          speakerNotes,
+          intuitionMarkdown,
+          importanceLevel,
+          points: points ?? 10,
+          extraContent: {
+            prompt: promptLines.join('\n').trim() || title,
+            mode,
+            acceptedAnswers,
+            numericAnswer,
+            tolerance,
+            explanation,
+          },
+          transition: defaultTransition,
+        };
+      }
+
+      // Standard or Structured Content Slide (supports [STEPS])
+      const stepsSplit = bodyText.split(/\n\[STEPS\]\s*\n/i);
+      if (stepsSplit.length > 1) {
+        const introMd = stepsSplit[0].trim();
+        const stepsMd = stepsSplit.slice(1).join('\n').trim();
+        const parsedBullets = parseStepsBlock(stepsMd);
+        return {
+          id: `md-${i}-${Date.now()}`,
+          selected: true,
+          type: 'content',
+          title,
+          markdown: introMd,
+          bullets: parsedBullets,
+          speakerNotes,
+          intuitionMarkdown,
+          importanceLevel,
+          imageLayout,
+          imageScalePct,
+          transition: defaultTransition,
+        };
+      }
+
       return {
         id: `md-${i}-${Date.now()}`,
         selected: true,
         type: 'content',
         title,
-        markdown: chunk,
+        markdown: headingIdx >= 0 ? working : chunk,
         bullets: [],
+        speakerNotes,
+        intuitionMarkdown,
+        importanceLevel,
+        imageLayout,
+        imageScalePct,
         transition: defaultTransition,
       };
     });

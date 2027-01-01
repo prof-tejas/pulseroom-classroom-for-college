@@ -1,5 +1,7 @@
 export type UserRole = 'student' | 'faculty' | 'admin';
 
+export type ImportanceLevel = 'none' | 'important' | 'most_important';
+export type ImageLayout = 'top' | 'left' | 'right';
 export type SlideTransitionType = 'fade' | 'slide' | 'zoom' | 'morph';
 export type BulletAnimationType = 'spotlight' | 'fade_up' | 'none';
 export type LiveConcurrencyMode = 'single' | 'parallel';
@@ -114,6 +116,7 @@ export interface Lecture {
   title: string;
   visibility?: LectureVisibility;
   is_live: boolean;
+  is_exam_mode?: boolean;
   active_round?: number;
   forked_from_id?: string | null;
   current_block_id: string | null;
@@ -133,11 +136,15 @@ export interface JargonTerm {
 export interface PresentationMetadata {
   transition?: SlideTransitionType;
   bulletAnimation?: BulletAnimationType;
+  importanceLevel?: ImportanceLevel;
   intuitionMarkdown?: string;
   jargonTerms?: JargonTerm[];
   speakerNotes?: string;
   imageDataUrl?: string;
   imageCaption?: string;
+  imageLayout?: ImageLayout;
+  imageScalePct?: number;
+  stepImages?: string[];
 }
 
 export interface ContentBlockData extends PresentationMetadata {

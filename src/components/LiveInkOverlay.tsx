@@ -1,7 +1,15 @@
 'use client';
 
 import React, { useRef, useState } from 'react';
-import { BookmarkPlus, Eraser, PenTool, Sparkles, X } from 'lucide-react';
+import {
+  BookmarkPlus,
+  Eraser,
+  PenTool,
+  Redo2,
+  Sparkles,
+  Undo2,
+  X,
+} from 'lucide-react';
 
 export interface InkStroke {
   id: string;
@@ -22,9 +30,13 @@ interface LiveInkOverlayProps {
   laser: LaserPoint;
   whiteboardOpen: boolean;
   isInstructor?: boolean;
+  canUndo?: boolean;
+  canRedo?: boolean;
   toolMode?: InkToolMode;
   onToolModeChange?: (mode: InkToolMode) => void;
   onAddStroke?: (stroke: InkStroke) => void;
+  onUndoStroke?: () => void;
+  onRedoStroke?: () => void;
   onMoveLaser?: (point: LaserPoint) => void;
   onClearInk?: () => void;
   onToggleWhiteboard?: () => void;
@@ -51,9 +63,13 @@ export function LiveInkOverlay({
   laser,
   whiteboardOpen,
   isInstructor = false,
+  canUndo,
+  canRedo = false,
   toolMode = 'off',
   onToolModeChange,
   onAddStroke,
+  onUndoStroke,
+  onRedoStroke,
   onMoveLaser,
   onClearInk,
   onToggleWhiteboard,
@@ -142,70 +158,19 @@ export function LiveInkOverlay({
   const hasVisibleOverlay =
     whiteboardOpen || allStrokes.length > 0 || laser.active || activePointerCapture;
 
+  const effectiveCanUndo = canUndo ?? strokes.length > 0;
+
+  const handleClear = () => {
+    setDrawing(false);
+    setDraftPoints([]);
+    onClearInk?.();
+  };
+
   return (
     <>
+      {/* Scratch Whiteboard Backdrop (underneath SVG ink layer) */}
       {whiteboardOpen && (
-        <div className="absolute inset-0 z-20 rounded-2xl border-2 border-[#F59E0B] dark:border-[#FACC15] bg-[#FAF8F2]/97 dark:bg-[#080B14]/97 backdrop-blur-sm flex flex-col justify-between p-4 pointer-events-none">
-          <div className="flex flex-wrap items-center justify-between gap-2 pointer-events-auto relative z-30">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F59E0B] dark:bg-[#FACC15] px-3 py-1 text-xs font-bold text-[#0F172A]">
-              <PenTool className="h-3.5 w-3.5" />
-              Live Scratch Whiteboard (Synced to Hall)
-            </span>
-            {isInstructor && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {['#F59E0B', '#EF4444', '#10B981', '#3B82F6'].map((clr) => (
-                  <button
-                    key={clr}
-                    type="button"
-                    onClick={() => setPenColor(clr)}
-                    className={`h-6 w-6 rounded-full border-2 cursor-pointer ${
-                      penColor === clr
-                        ? 'border-black dark:border-white scale-110'
-                        : 'border-transparent'
-                    }`}
-                    style={{ backgroundColor: clr }}
-                    title="Ink Color"
-                  />
-                ))}
-                {onPinWhiteboardToLibrary && strokes.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={savingPin}
-                    onClick={async () => {
-                      setSavingPin(true);
-                      try {
-                        await onPinWhiteboardToLibrary(strokes);
-                        setPinnedMsg(true);
-                        window.setTimeout(() => setPinnedMsg(false), 2000);
-                      } finally {
-                        setSavingPin(false);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-1 text-xs font-bold hover:border-[#F59E0B] cursor-pointer"
-                  >
-                    <BookmarkPlus className="h-3.5 w-3.5" />
-                    {pinnedMsg ? 'Pinned to Library!' : savingPin ? 'Pinning...' : 'Pin Sketch to Library'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onClearInk?.()}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold cursor-pointer"
-                >
-                  <Eraser className="h-3.5 w-3.5" />
-                  Clear
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onToggleWhiteboard?.()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary-btn)] px-2.5 py-1 text-xs font-bold text-[var(--primary-btn-text)] cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                  Resume Slide (W)
-                </button>
-              </div>
-            )}
-          </div>
+        <div className="absolute inset-0 z-20 rounded-2xl border-2 border-[#F59E0B] dark:border-[#FACC15] bg-[#FAF8F2]/97 dark:bg-[#080B14]/97 backdrop-blur-sm flex flex-col justify-end p-4 pointer-events-none">
           <p className="text-[11px] text-[var(--text-secondary)]">
             Draw directly over the board — annotations stream live to all connected students.
           </p>
@@ -222,11 +187,9 @@ export function LiveInkOverlay({
           onPointerMove={handlePointerMove}
           onPointerUp={finishStroke}
           onPointerLeave={finishStroke}
-          className={`absolute inset-0 z-25 h-full w-full touch-none ${
+          className={`absolute inset-0 z-30 h-full w-full touch-none ${
             activePointerCapture
-              ? toolMode === 'laser' && !whiteboardOpen
-                ? 'cursor-crosshair pointer-events-auto'
-                : 'cursor-crosshair pointer-events-auto'
+              ? 'cursor-crosshair pointer-events-auto'
               : 'pointer-events-none'
           }`}
         >
@@ -269,24 +232,158 @@ export function LiveInkOverlay({
         </svg>
       )}
 
-      {/* Floating Tool Indicator when Pen/Laser active on slide */}
+      {/* Whiteboard Controls rendered ABOVE SVG ink layer (z-40) */}
+      {whiteboardOpen && (
+        <div className="absolute top-3 left-3 right-3 z-40 flex flex-wrap items-center justify-between gap-2 pointer-events-auto">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F59E0B] dark:bg-[#FACC15] px-3 py-1 text-xs font-bold text-[#0F172A] shadow-sm">
+            <PenTool className="h-3.5 w-3.5" />
+            Live Scratch Whiteboard (Synced to Hall)
+          </span>
+          {isInstructor && (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)]/95 px-2.5 py-1.5 shadow-md">
+              {['#F59E0B', '#EF4444', '#10B981', '#3B82F6', '#0F172A'].map((clr) => (
+                <button
+                  key={clr}
+                  type="button"
+                  onClick={() => setPenColor(clr)}
+                  className={`h-5 w-5 rounded-full border-2 cursor-pointer ${
+                    penColor === clr
+                      ? 'border-black dark:border-white scale-110'
+                      : 'border-slate-300 dark:border-slate-600'
+                  }`}
+                  style={{ backgroundColor: clr }}
+                  title="Ink Color"
+                />
+              ))}
+              {onUndoStroke && (
+                <button
+                  type="button"
+                  disabled={!effectiveCanUndo}
+                  onClick={onUndoStroke}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-xs font-semibold hover:border-[#F59E0B] disabled:opacity-40 cursor-pointer"
+                  title="Undo last stroke"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  Undo
+                </button>
+              )}
+              {onRedoStroke && (
+                <button
+                  type="button"
+                  disabled={!canRedo}
+                  onClick={onRedoStroke}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-xs font-semibold hover:border-[#F59E0B] disabled:opacity-40 cursor-pointer"
+                  title="Redo stroke"
+                >
+                  <Redo2 className="h-3.5 w-3.5" />
+                  Redo
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={strokes.length === 0 && draftPoints.length === 0}
+                onClick={handleClear}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-xs font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 disabled:opacity-40 cursor-pointer"
+                title="Clear all whiteboard strokes"
+              >
+                <Eraser className="h-3.5 w-3.5" />
+                Clear All
+              </button>
+              {onPinWhiteboardToLibrary && strokes.length > 0 && (
+                <button
+                  type="button"
+                  disabled={savingPin}
+                  onClick={async () => {
+                    setSavingPin(true);
+                    try {
+                      await onPinWhiteboardToLibrary(strokes);
+                      setPinnedMsg(true);
+                      window.setTimeout(() => setPinnedMsg(false), 2000);
+                    } finally {
+                      setSavingPin(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-1 text-xs font-bold hover:border-[#F59E0B] cursor-pointer"
+                >
+                  <BookmarkPlus className="h-3.5 w-3.5" />
+                  {pinnedMsg ? 'Pinned!' : savingPin ? 'Pinning...' : 'Pin Sketch'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onToggleWhiteboard?.()}
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary-btn)] px-2.5 py-1 text-xs font-bold text-[var(--primary-btn-text)] cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+                Resume Slide (W)
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Floating Telestrator Pen / Laser Controls rendered ABOVE SVG ink layer (z-40) */}
       {isInstructor && !whiteboardOpen && (toolMode === 'laser' || toolMode === 'pen') && (
-        <div className="absolute top-3 right-3 z-30 flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface)]/95 px-3 py-1.5 text-xs font-bold shadow-md">
+        <div className="absolute top-3 right-3 z-40 flex flex-wrap items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface)]/95 px-3 py-1.5 text-xs font-bold shadow-md pointer-events-auto">
           <Sparkles className="h-3.5 w-3.5 text-rose-500" />
-          <span>{toolMode === 'laser' ? 'Laser Active (Hold/Move)' : 'Telestrator Pen Active'}</span>
-          {strokes.length > 0 && (
-            <button
-              type="button"
-              onClick={() => onClearInk?.()}
-              className="ml-1 rounded px-1.5 py-0.5 border border-[var(--border-subtle)] hover:border-[#F59E0B] cursor-pointer"
-            >
-              Clear
-            </button>
+          <span>{toolMode === 'laser' ? 'Laser Active' : 'Pen Active'}</span>
+          {toolMode === 'pen' && (
+            <>
+              {['#F59E0B', '#EF4444', '#10B981', '#3B82F6'].map((clr) => (
+                <button
+                  key={clr}
+                  type="button"
+                  onClick={() => setPenColor(clr)}
+                  className={`h-4 w-4 rounded-full border cursor-pointer ${
+                    penColor === clr
+                      ? 'border-black dark:border-white scale-110'
+                      : 'border-transparent'
+                  }`}
+                  style={{ backgroundColor: clr }}
+                  title="Pen Color"
+                />
+              ))}
+              {onUndoStroke && (
+                <button
+                  type="button"
+                  disabled={!effectiveCanUndo}
+                  onClick={onUndoStroke}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 border border-[var(--border-subtle)] hover:border-[#F59E0B] disabled:opacity-40 cursor-pointer"
+                  title="Undo"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  Undo
+                </button>
+              )}
+              {onRedoStroke && (
+                <button
+                  type="button"
+                  disabled={!canRedo}
+                  onClick={onRedoStroke}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 border border-[var(--border-subtle)] hover:border-[#F59E0B] disabled:opacity-40 cursor-pointer"
+                  title="Redo"
+                >
+                  <Redo2 className="h-3 w-3" />
+                  Redo
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={strokes.length === 0 && draftPoints.length === 0}
+                onClick={handleClear}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 disabled:opacity-40 cursor-pointer"
+                title="Clear all ink"
+              >
+                <Eraser className="h-3 w-3" />
+                Clear All
+              </button>
+            </>
           )}
           <button
             type="button"
             onClick={() => onToolModeChange?.('off')}
             className="ml-1 rounded-full p-0.5 hover:bg-[var(--surface-muted)] cursor-pointer"
+            title="Turn off pointer tool"
           >
             <X className="h-3.5 w-3.5" />
           </button>

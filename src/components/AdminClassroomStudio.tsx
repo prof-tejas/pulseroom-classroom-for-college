@@ -51,12 +51,14 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Square,
   Timer,
   Trash2,
   Trophy,
+  Unlock,
   Users,
   X,
 } from 'lucide-react';
@@ -296,6 +298,9 @@ function SortableOutlineItem({
     transition,
   };
 
+  const imp = (block.content_json as PresentationMetadata | undefined)
+    ?.importanceLevel;
+
   return (
     <div
       ref={setNodeRef}
@@ -333,11 +338,24 @@ function SortableOutlineItem({
           <p className="text-xs font-semibold truncate">{block.title}</p>
         </div>
 
-        {isLiveBlock && (
-          <span className="shrink-0 rounded-full bg-emerald-500 px-1.5 py-0.5 text-[9px] font-bold text-white">
-            LIVE
-          </span>
-        )}
+        <div className="shrink-0 flex items-center gap-1">
+          {(imp === 'important' || imp === 'most_important') && (
+            <span
+              className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold ${
+                imp === 'most_important'
+                  ? 'bg-rose-500 text-white'
+                  : 'bg-[#F59E0B] text-[#0F172A]'
+              }`}
+            >
+              IMP
+            </span>
+          )}
+          {isLiveBlock && (
+            <span className="rounded-full bg-emerald-500 px-1.5 py-0.5 text-[9px] font-bold text-white">
+              LIVE
+            </span>
+          )}
+        </div>
       </button>
     </div>
   );
@@ -528,6 +546,7 @@ export function AdminClassroomStudio({
   // Ephemeral Laser Pointer & Ink Whiteboard state
   const [inkToolMode, setInkToolMode] = useState<InkToolMode>('off');
   const [inkStrokes, setInkStrokes] = useState<InkStroke[]>([]);
+  const [redoStrokes, setRedoStrokes] = useState<InkStroke[]>([]);
   const [laserPoint, setLaserPoint] = useState<LaserPoint>({
     x: 500,
     y: 300,
@@ -671,8 +690,34 @@ export function AdminClassroomStudio({
 
   const handleAddStroke = (stroke: InkStroke) => {
     setInkStrokes((prev) => [...prev, stroke]);
+    setRedoStrokes([]);
     broadcastInk('ink_stroke', { stroke });
   };
+
+  const handleUndoStroke = useCallback(() => {
+    setInkStrokes((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      const next = prev.slice(0, -1);
+      setRedoStrokes((r) => [...r, last]);
+      broadcastInk('ink_replace', { strokes: next });
+      return next;
+    });
+  }, [broadcastInk]);
+
+  const handleRedoStroke = useCallback(() => {
+    setRedoStrokes((prevRedo) => {
+      if (prevRedo.length === 0) return prevRedo;
+      const restored = prevRedo[prevRedo.length - 1];
+      const nextRedo = prevRedo.slice(0, -1);
+      setInkStrokes((prevStrokes) => {
+        const nextStrokes = [...prevStrokes, restored];
+        broadcastInk('ink_replace', { strokes: nextStrokes });
+        return nextStrokes;
+      });
+      return nextRedo;
+    });
+  }, [broadcastInk]);
 
   const handleMoveLaser = (point: LaserPoint) => {
     setLaserPoint(point);
@@ -681,6 +726,7 @@ export function AdminClassroomStudio({
 
   const handleClearInk = useCallback(() => {
     setInkStrokes([]);
+    setRedoStrokes([]);
     setLaserPoint((p) => ({ ...p, active: false }));
     broadcastInk('ink_clear', {});
   }, [broadcastInk]);
@@ -726,6 +772,7 @@ export function AdminClassroomStudio({
   const patchLecture = useCallback(
     async (patch: {
       is_live?: boolean;
+      is_exam_mode?: boolean;
       active_round?: number;
       current_block_id?: string | null;
       reveal_step?: number;
@@ -737,7 +784,8 @@ export function AdminClassroomStudio({
       if (!activeLecture || !canEditActiveLecture) return;
       setActionError(null);
 
-      // Optimistic local state
+      // Optimistic local state (snapshot previous in case request fails)
+      const previousLectures = lectures;
       const optPatch = { ...patch };
       delete optPatch.forceEndOtherClassroomLive;
 
@@ -745,6 +793,10 @@ export function AdminClassroomStudio({
         setLectures((prev) =>
           prev.map((l) => (l.id === activeLecture.id ? { ...l, ...optPatch } : l))
         );
+      }
+
+      if (typeof patch.is_exam_mode === 'boolean') {
+        broadcastInk('exam_mode_toggle', { isExamMode: patch.is_exam_mode });
       }
 
       const res = await fetch('/api/admin/lectures', {
@@ -758,6 +810,7 @@ export function AdminClassroomStudio({
       });
       const data = (await res.json()) as {
         lecture?: Lecture;
+        schemaWarning?: string;
         conflictOtherClassroom?: boolean;
         conflictClassroomTitle?: string;
         conflictLectureTitle?: string;
@@ -765,6 +818,7 @@ export function AdminClassroomStudio({
       };
 
       if (res.status === 409 && data.conflictOtherClassroom) {
+        setLectures(previousLectures);
         setLiveConflict({
           classroomTitle: data.conflictClassroomTitle ?? 'Another classroom',
           lectureTitle: data.conflictLectureTitle ?? 'Live lecture',
@@ -773,8 +827,13 @@ export function AdminClassroomStudio({
       }
 
       if (!res.ok) {
+        setLectures(previousLectures);
         setActionError(data.error ?? 'Failed to update live lecture.');
         return;
+      }
+
+      if (data.schemaWarning) {
+        setActionError(data.schemaWarning);
       }
 
       if (data.lecture) {
@@ -804,6 +863,8 @@ export function AdminClassroomStudio({
       classroom.id,
       classroomSettings.liveConcurrencyMode,
       broadcastSync,
+      broadcastInk,
+      lectures,
     ]
   );
 
@@ -824,7 +885,7 @@ export function AdminClassroomStudio({
         current_block_id: blockId,
         reveal_step: 0,
         reveal_answer: false,
-        active_round: 1,
+        ...((activeLecture?.active_round ?? 1) !== 1 ? { active_round: 1 } : {}),
       });
     },
     [
@@ -833,6 +894,7 @@ export function AdminClassroomStudio({
       inkStrokes.length,
       whiteboardOpen,
       handleClearInk,
+      activeLecture?.active_round,
     ]
   );
 
@@ -1532,7 +1594,7 @@ export function AdminClassroomStudio({
                     : 'bg-emerald-600 text-white'
                 }`}
               >
-                {activeLecture?.is_live ? 'End Live Session' : 'Go Live Now'}
+                {activeLecture?.is_live ? 'Go Offline' : 'Go Online'}
               </button>
             </div>
           </div>
@@ -1648,6 +1710,39 @@ export function AdminClassroomStudio({
               timerEndsAt={activeLecture?.timer_ends_at ?? null}
               pausedRemainingMs={activeLecture?.timer_paused_remaining_ms ?? null}
             />
+
+            {canEditActiveLecture && activeLecture && (
+              <button
+                type="button"
+                onClick={() =>
+                  void patchLecture({
+                    is_exam_mode: !activeLecture.is_exam_mode,
+                  })
+                }
+                title={
+                  activeLecture.is_exam_mode
+                    ? 'Exam On: All slides are UNLOCKED for students. Click to switch back to Lecture On.'
+                    : 'Lecture On: Future slides are LOCKED until presented. Click to turn Exam On and unlock all slides.'
+                }
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs font-extrabold transition cursor-pointer ${
+                  activeLecture.is_exam_mode
+                    ? 'border-rose-400 bg-rose-500 text-white shadow-xs'
+                    : 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                }`}
+              >
+                {activeLecture.is_exam_mode ? (
+                  <>
+                    <Unlock className="h-3.5 w-3.5" />
+                    <span>Exam On</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <span>Lecture On</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -2166,9 +2261,13 @@ export function AdminClassroomStudio({
                           laser={laserPoint}
                           whiteboardOpen={whiteboardOpen}
                           isInstructor={canEditActiveLecture}
+                          canUndo={inkStrokes.length > 0}
+                          canRedo={redoStrokes.length > 0}
                           toolMode={inkToolMode}
                           onToolModeChange={setInkToolMode}
                           onAddStroke={handleAddStroke}
+                          onUndoStroke={handleUndoStroke}
+                          onRedoStroke={handleRedoStroke}
                           onMoveLaser={handleMoveLaser}
                           onClearInk={handleClearInk}
                           onToggleWhiteboard={handleToggleWhiteboard}
@@ -2712,14 +2811,14 @@ export function AdminClassroomStudio({
                 {activeLecture?.is_live ? (
                   <>
                     <Square className="h-3.5 w-3.5" />
-                    <span className="hidden md:inline">End Session</span>
-                    <span className="md:hidden">End</span>
+                    <span className="hidden md:inline">Go Offline</span>
+                    <span className="md:hidden">Offline</span>
                   </>
                 ) : (
                   <>
                     <Radio className="h-3.5 w-3.5" />
-                    <span className="hidden md:inline">Go Live</span>
-                    <span className="md:hidden">Live</span>
+                    <span className="hidden md:inline">Go Online</span>
+                    <span className="md:hidden">Online</span>
                   </>
                 )}
               </button>

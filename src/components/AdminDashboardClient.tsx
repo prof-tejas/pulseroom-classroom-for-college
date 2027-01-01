@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -18,6 +18,7 @@ import {
   Settings,
   Shield,
   Sparkles,
+  Square,
   Trash2,
   Users,
   LogOut,
@@ -40,6 +41,8 @@ export interface AdminClassroomSummary {
   course_count?: number;
   my_course_count?: number;
   is_live: boolean;
+  target_lecture_id?: string | null;
+  target_lecture_title?: string | null;
   is_open_nep?: boolean;
   live_concurrency_mode?: LiveConcurrencyMode;
 }
@@ -56,8 +59,14 @@ export function AdminDashboardClient({
   initialSiteSettings,
 }: AdminDashboardClientProps) {
   const router = useRouter();
-  const [classrooms, setClassrooms] =
-    useState<AdminClassroomSummary[]>(initialClassrooms);
+  const [createdClassrooms, setCreatedClassrooms] = useState<
+    AdminClassroomSummary[]
+  >([]);
+  const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set());
+  const [cardOverrides, setCardOverrides] = useState<
+    Record<string, Partial<AdminClassroomSummary>>
+  >({});
+  const [togglingId, setTogglingId] = useState<string | null>(null);
   const [siteSettings, setSiteSettings] =
     useState<AppSettings>(initialSiteSettings);
   const [siteSettingsOpen, setSiteSettingsOpen] = useState(false);
@@ -72,6 +81,44 @@ export function AdminDashboardClient({
   const [error, setError] = useState<string | null>(null);
 
   const isSuperAdmin = isSuperAdminRole(profile.role);
+
+  const classrooms = useMemo(() => {
+    const merged: AdminClassroomSummary[] = [];
+    const seen = new Set<string>();
+    for (const c of [...createdClassrooms, ...initialClassrooms]) {
+      if (seen.has(c.id) || deletedIds.has(c.id)) continue;
+      seen.add(c.id);
+      merged.push({ ...c, ...(cardOverrides[c.id] ?? {}) });
+    }
+    return merged;
+  }, [createdClassrooms, initialClassrooms, deletedIds, cardOverrides]);
+
+  useEffect(() => {
+    const supabase = createClient();
+    const channel = supabase
+      .channel(`admin-dashboard:${profile.id}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'lectures' },
+        () => {
+          setCardOverrides({});
+          router.refresh();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'classrooms' },
+        () => {
+          setCardOverrides({});
+          router.refresh();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [profile.id, router]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -103,7 +150,7 @@ export function AdminDashboardClient({
         setError(data.error ?? 'Failed to create classroom');
         return;
       }
-      setClassrooms((prev) => [
+      setCreatedClassrooms((prev) => [
         {
           id: data.classroom!.id,
           title: data.classroom!.title,
@@ -116,11 +163,14 @@ export function AdminDashboardClient({
           course_count: 0,
           my_course_count: 0,
           is_live: false,
+          target_lecture_id: null,
+          target_lecture_title: null,
           is_open_nep: isOpenNep,
           live_concurrency_mode: concurrencyMode,
         },
         ...prev,
       ]);
+      router.refresh();
       setTitle('');
       setDescription('');
       setIsOpenNep(false);
@@ -162,13 +212,88 @@ export function AdminDashboardClient({
       error?: string;
     };
     if (res.ok && data.classroom) {
-      setClassrooms((prev) =>
-        prev.map((c) =>
-          c.id === id ? { ...c, join_code: data.classroom!.join_code } : c
-        )
-      );
+      setCardOverrides((prev) => ({
+        ...prev,
+        [id]: { ...(prev[id] ?? {}), join_code: data.classroom!.join_code },
+      }));
+      router.refresh();
     } else if (data.error) {
       setError(data.error);
+    }
+  };
+
+  const handleToggleClassroomLive = async (
+    c: AdminClassroomSummary,
+    nextLive: boolean,
+    forceSwitch = false
+  ) => {
+    if (!c.target_lecture_id) {
+      setError(
+        `No lecture found inside "${c.title}". Open Studio and add a lecture before setting it Online.`
+      );
+      return;
+    }
+
+    setError(null);
+    setTogglingId(c.id);
+    setCardOverrides((prev) => ({
+      ...prev,
+      [c.id]: { ...(prev[c.id] ?? {}), is_live: nextLive },
+    }));
+
+    try {
+      const res = await fetch('/api/admin/lectures', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: c.target_lecture_id,
+          classroomId: c.id,
+          is_live: nextLive,
+          forceEndOtherClassroomLive: forceSwitch,
+        }),
+      });
+      const data = (await res.json()) as {
+        conflictOtherClassroom?: boolean;
+        conflictClassroomTitle?: string;
+        conflictLectureTitle?: string;
+        error?: string;
+      };
+
+      if (res.status === 409 && data.conflictOtherClassroom && !forceSwitch) {
+        setCardOverrides((prev) => {
+          const copy = { ...prev };
+          delete copy[c.id];
+          return copy;
+        });
+        const confirmed = window.confirm(
+          `You already have "${data.conflictLectureTitle}" live in ${data.conflictClassroomTitle}. End that session and set "${c.title}" Online instead?`
+        );
+        if (confirmed) {
+          await handleToggleClassroomLive(c, true, true);
+        }
+        return;
+      }
+
+      if (!res.ok) {
+        setCardOverrides((prev) => {
+          const copy = { ...prev };
+          delete copy[c.id];
+          return copy;
+        });
+        setError(data.error ?? 'Could not update lecture Online/Offline status.');
+        return;
+      }
+
+      router.refresh();
+    } catch {
+      setCardOverrides((prev) => {
+        const copy = { ...prev };
+        delete copy[c.id];
+        return copy;
+      });
+      setError('Network error while updating live status.');
+    } finally {
+      setTogglingId(null);
     }
   };
 
@@ -181,7 +306,8 @@ export function AdminDashboardClient({
       method: 'DELETE',
     });
     if (res.ok) {
-      setClassrooms((prev) => prev.filter((c) => c.id !== id));
+      setDeletedIds((prev) => new Set([...prev, id]));
+      router.refresh();
     } else {
       const d = (await res.json()) as { error?: string };
       setError(d.error ?? 'Failed to delete classroom.');
@@ -364,6 +490,12 @@ export function AdminDashboardClient({
             </h2>
           </div>
 
+          {error && (
+            <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800 dark:border-rose-800/60 dark:bg-rose-950/40 dark:text-rose-200">
+              {error}
+            </div>
+          )}
+
           {classrooms.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--surface)] p-10 text-center text-sm text-[var(--text-secondary)]">
               Create your first cohort classroom above or click <strong>Load Demo Classroom</strong> to test everything right away.
@@ -420,16 +552,50 @@ export function AdminDashboardClient({
                           )}
                         </div>
 
-                        {c.is_live ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                            <Radio className="h-3 w-3 animate-pulse" />
-                            LIVE
-                          </span>
-                        ) : (
-                          <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-                            Offline
-                          </span>
-                        )}
+                        <div className="flex items-center gap-2">
+                          {c.is_live ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                              <Radio className="h-3 w-3 animate-pulse" />
+                              Online (LIVE)
+                            </span>
+                          ) : (
+                            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                              Offline
+                            </span>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={togglingId === c.id || !c.target_lecture_id}
+                            onClick={() =>
+                              void handleToggleClassroomLive(c, !c.is_live)
+                            }
+                            title={
+                              !c.target_lecture_id
+                                ? 'Add a lecture in Studio first'
+                                : c.is_live
+                                  ? 'Click to turn this session Offline'
+                                  : `Click to turn "${c.target_lecture_title}" Online`
+                            }
+                            className={`inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11px] font-extrabold transition disabled:opacity-40 cursor-pointer ${
+                              c.is_live
+                                ? 'bg-rose-600 text-white hover:bg-rose-700'
+                                : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                            }`}
+                          >
+                            {c.is_live ? (
+                              <>
+                                <Square className="h-3 w-3" />
+                                Offline
+                              </>
+                            ) : (
+                              <>
+                                <Radio className="h-3 w-3" />
+                                Online
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </div>
 
                       <h3 className="text-lg font-bold tracking-tight">{c.title}</h3>

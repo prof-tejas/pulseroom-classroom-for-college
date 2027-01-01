@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
@@ -70,6 +70,43 @@ export function DashboardClient({
   const [inviteMsg, setInviteMsg] = useState<string | null>(null);
 
   const staff = isStaffRole(profile.role);
+
+  useEffect(() => {
+    const supabase = createClient();
+    const channel = supabase
+      .channel(`student-home:${profile.id}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'lectures' },
+        () => {
+          router.refresh();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'classrooms' },
+        () => {
+          router.refresh();
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'classroom_members',
+          filter: `user_id=eq.${profile.id}`,
+        },
+        () => {
+          router.refresh();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [profile.id, router]);
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -382,7 +419,7 @@ export function DashboardClient({
                       {c.is_live ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
                           <Radio className="h-3 w-3 animate-pulse" />
-                          LIVE NOW
+                          ONLINE · LIVE
                         </span>
                       ) : (
                         <span className="text-[11px] font-medium text-[var(--text-secondary)]">
